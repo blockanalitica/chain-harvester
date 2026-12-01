@@ -39,9 +39,10 @@ class CustomHTTPSessionManager(HTTPSessionManager):
         # RPC's actual error. An error status WITHOUT a JSON body (a bare 429/5xx
         # from a rate limiter or proxy) is different: passed through, it surfaces as
         # JSONDecodeError('') in the decoder, so raise it as the ClientResponseError
-        # it really is.
+        # it really is. `raise_for_status=False` per request: the session web3 builds
+        # itself when none is cached raises on every error status before we see it.
         response = await self.async_get_response_from_post_request(
-            endpoint_uri, data=data, **kwargs
+            endpoint_uri, data=data, raise_for_status=False, **kwargs
         )
         body = await response.read()
         if response.status >= 400 and not _is_json(body):
@@ -80,7 +81,8 @@ class CustomAsyncHTTPProvider(AsyncHTTPProvider):
         self._request_session_manager = CustomHTTPSessionManager()
 
     async def _make_request(self, method, request_data):
-        if check_if_retry_on_failure(method):
+        config = self.exception_retry_configuration
+        if config is not None and check_if_retry_on_failure(method, config.method_allowlist):
             for attempt, delay in enumerate(UNAVAILABLE_RETRY_DELAYS, start=1):
                 try:
                     return await super()._make_request(method, request_data)

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from aiohttp import ClientConnectorError, ClientResponseError
+from aiohttp import ClientConnectorError, ClientResponseError, web
 
 from chain_harvester_async.w3_provider import CustomAsyncHTTPProvider, CustomHTTPSessionManager
 
@@ -123,3 +123,48 @@ async def test_failed_connection_is_retried(sleeps):
     response = await provider.make_request("eth_call", [{}, "latest"])
     assert response["result"] == "0x1"
     assert _posts(provider) == 2
+
+
+async def test_timeouts_keep_the_short_retry(sleeps):
+    # multicall shrinks a batch only after a timeout reaches it: no minute-long wait.
+    provider = _provider(*[TimeoutError()] * 3)
+    with pytest.raises(TimeoutError):
+        await provider.make_request("eth_call", [{}, "latest"])
+    assert _posts(provider) == 3
+    assert sleeps == [0.5, 1]
+
+
+async def test_no_retry_configuration_means_no_retry(sleeps):
+    provider = _provider(_response(503, b"", reason="Service Unavailable"))
+    provider.exception_retry_configuration = None
+    with pytest.raises(ClientResponseError):
+        await provider.make_request("eth_call", [{}, "latest"])
+    assert _posts(provider) == 1
+
+
+async def test_retry_works_on_the_session_web3_builds_itself(sleeps):
+    # With no session cached, web3 builds one with raise_for_status=True; a real
+    # server proves the 503 still reaches our retry instead of raising inside aiohttp.
+    statuses = iter([503, 200])
+
+    async def rpc(request):
+        body = await request.json()
+        if next(statuses) == 503:
+            return web.Response(status=503, body=b"")
+        return web.json_response({"jsonrpc": "2.0", "id": body["id"], "result": "0x1"})
+
+    app = web.Application()
+    app.router.add_post("/", rpc)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    provider = CustomAsyncHTTPProvider(f"http://127.0.0.1:{port}")
+    try:
+        response = await provider.make_request("eth_call", [{}, "latest"])
+    finally:
+        await provider.disconnect()
+        await runner.cleanup()
+    assert response["result"] == "0x1"
+    assert [seconds for seconds in sleeps if seconds] == [1]
