@@ -1,8 +1,26 @@
+import asyncio
 import json
+import logging
 
-from aiohttp import ClientResponseError
+from aiohttp import ClientConnectorError, ClientResponseError
 from web3 import AsyncHTTPProvider
 from web3._utils.http_session_manager import HTTPSessionManager
+from web3.providers.rpc.utils import (
+    REQUEST_RETRY_ALLOWLIST,
+    ExceptionRetryConfiguration,
+    check_if_retry_on_failure,
+)
+
+log = logging.getLogger(__name__)
+
+# A node, or the proxy in front of it, answers these with no JSON-RPC body while it is
+# briefly down or rate limiting. Alchemy's 503 outages last up to about a minute.
+UNAVAILABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+UNAVAILABLE_RETRY_DELAYS = (1, 2, 4, 8, 16, 32)
+
+
+class NodeUnavailableError(ClientResponseError):
+    """The RPC answered an `UNAVAILABLE_STATUSES` status without a JSON-RPC body."""
 
 
 def _is_json(body):
@@ -20,16 +38,20 @@ class CustomHTTPSessionManager(HTTPSessionManager):
         # non-200 status, and those must reach web3's decoder so the caller sees the
         # RPC's actual error. An error status WITHOUT a JSON body (a bare 429/5xx
         # from a rate limiter or proxy) is different: passed through, it surfaces as
-        # JSONDecodeError('') in the decoder and silently bypasses the provider's
-        # ExceptionRetryConfiguration (which retries ClientError subclasses), so
-        # raise it as the ClientResponseError it really is.
+        # JSONDecodeError('') in the decoder, so raise it as the ClientResponseError
+        # it really is.
         response = await self.async_get_response_from_post_request(
             endpoint_uri, data=data, **kwargs
         )
         body = await response.read()
         if response.status >= 400 and not _is_json(body):
             snippet = body[:200].decode(errors="replace")
-            raise ClientResponseError(
+            error = (
+                NodeUnavailableError
+                if response.status in UNAVAILABLE_STATUSES
+                else ClientResponseError
+            )
+            raise error(
                 response.request_info,
                 response.history,
                 status=response.status,
@@ -40,6 +62,39 @@ class CustomHTTPSessionManager(HTTPSessionManager):
 
 
 class CustomAsyncHTTPProvider(AsyncHTTPProvider):
+    """Retries a node that is down for up to a minute (`UNAVAILABLE_RETRY_DELAYS`).
+    Timeouts and refused connections keep web3's short retry: multicall shrinks a batch
+    only after a timeout reaches it, so a long wait there would stall the shrinking."""
+
     def __init__(self, *args, request_kwargs=None, **kwargs):
+        kwargs.setdefault(
+            "exception_retry_configuration",
+            ExceptionRetryConfiguration(
+                errors=(ClientConnectorError, asyncio.TimeoutError),
+                retries=3,
+                backoff_factor=0.5,
+                method_allowlist=REQUEST_RETRY_ALLOWLIST,
+            ),
+        )
         super().__init__(*args, request_kwargs=request_kwargs, **kwargs)
         self._request_session_manager = CustomHTTPSessionManager()
+
+    async def _make_request(self, method, request_data):
+        if check_if_retry_on_failure(method):
+            for attempt, delay in enumerate(UNAVAILABLE_RETRY_DELAYS, start=1):
+                try:
+                    return await super()._make_request(method, request_data)
+                except NodeUnavailableError as e:
+                    # INFO, not WARNING: callers' Sentry logging turns a WARNING into
+                    # an event, and a retry that later succeeds is not one.
+                    log.info(
+                        "%s failed with %s %s; retrying in %ss (%s/%s)",
+                        method,
+                        e.status,
+                        e.message,
+                        delay,
+                        attempt,
+                        len(UNAVAILABLE_RETRY_DELAYS),
+                    )
+                    await asyncio.sleep(delay)
+        return await super()._make_request(method, request_data)
