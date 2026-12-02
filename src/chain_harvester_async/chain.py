@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 import os
@@ -26,7 +25,6 @@ from web3 import AsyncWeb3, Web3
 from web3._utils.rpc_abi import RPC
 from web3.exceptions import ContractLogicError, Web3RPCError
 from web3.middleware import ExtraDataToPOAMiddleware, validation
-from web3.providers.rpc.utils import REQUEST_RETRY_ALLOWLIST, ExceptionRetryConfiguration
 
 from chain_harvester.constants import CHAINS, MULTICALL3_ADDRESSES, NULL_ADDRESS
 from chain_harvester.decoders import (
@@ -151,18 +149,10 @@ class Chain:
     async def _setup_w3(self):
         timeout = aiohttp.ClientTimeout(total=60)
 
-        exception_retry_config = ExceptionRetryConfiguration(
-            errors=(ClientError, asyncio.TimeoutError),
-            retries=3,
-            backoff_factor=0.5,
-            method_allowlist=REQUEST_RETRY_ALLOWLIST,
-        )
-
         self._w3 = AsyncWeb3(
             CustomAsyncHTTPProvider(
                 self.rpc,
                 request_kwargs={"timeout": timeout},
-                exception_retry_configuration=exception_retry_config,
             )
         )
         self._w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
