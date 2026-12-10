@@ -47,10 +47,11 @@ class KinetiqMixin(BaseExplorerMixin):
         try:
             data = await retry_get_json(url, timeout=30)
             return int(data["result"]["blockNumber"])
-        except Exception:
-            log.exception(
-                "Failed to get closest block before %s from %s, searching from chain head",
+        except Exception as e:
+            log.warning(
+                "Failed to get closest block before %s from %s (%s), searching from chain head",
                 timestamp,
                 self.kinetiq_url,
+                e,
             )
             return await self.get_latest_block_number(offset=0)

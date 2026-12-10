@@ -7,7 +7,10 @@ from chain_harvester.exceptions import ChainException
 from chain_harvester_async.blocks import BlockStore
 from chain_harvester_async.networks import (
     EthereumMainnetChain,
+    GnosisMainnetChain,
     HyperliquidMainnetChain,
+    PlasmaMainnetChain,
+    RobinhoodMainnetChain,
     XLayerMainnetChain,
 )
 
@@ -160,7 +163,11 @@ async def test_get_closing_block_info_falls_back_to_defillama(chain):
 
 @pytest.mark.parametrize(
     ("chain_class", "name"),
-    [(HyperliquidMainnetChain, "hyperliquid"), (XLayerMainnetChain, "xlayer")],
+    [
+        (GnosisMainnetChain, "gnosis"),
+        (HyperliquidMainnetChain, "hyperliquid"),
+        (XLayerMainnetChain, "xlayer"),
+    ],
 )
 async def test_get_closest_block_before_timestamp_uses_defillama(chain_class, name):
     chain = chain_class(rpc="http://localhost:8545")
@@ -172,3 +179,32 @@ async def test_get_closest_block_before_timestamp_uses_defillama(chain_class, na
 
     explorer.assert_not_awaited()
     defillama.assert_awaited_once_with(f"https://coins.llama.fi/block/{name}/{END_OF_DAY}")
+
+
+@pytest.mark.parametrize(
+    ("chain_class", "mixin", "response"),
+    [
+        (
+            PlasmaMainnetChain,
+            "routescan",
+            {"status": "0", "message": "NOTOK", "result": "Error! No closest block found"},
+        ),
+        (
+            RobinhoodMainnetChain,
+            "blockscout",
+            {"status": "0", "message": "Block does not exist", "result": None},
+        ),
+    ],
+)
+async def test_explorer_failures_fall_back_to_defillama(chain_class, mixin, response):
+    chain = chain_class(rpc="http://localhost:8545")
+    with (
+        patch(
+            f"chain_harvester_async.mixins.{mixin}.retry_get_json",
+            AsyncMock(return_value=response),
+        ),
+        defillama_returns(CLOSING_BLOCK) as defillama,
+    ):
+        assert await chain.get_closest_block_before_timestamp(END_OF_DAY) == CLOSING_BLOCK
+
+    defillama.assert_awaited_once_with(f"https://coins.llama.fi/block/{chain.chain}/{END_OF_DAY}")
