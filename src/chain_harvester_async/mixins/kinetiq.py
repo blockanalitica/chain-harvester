@@ -36,7 +36,7 @@ class KinetiqMixin(BaseExplorerMixin):
 
         return json.loads(data["result"])
 
-    async def get_closest_block_before_timestamp(self, timestamp):
+    async def get_explorer_block_before_timestamp(self, timestamp):
         query_params = {
             "module": "block",
             "action": "getblocknobytime",

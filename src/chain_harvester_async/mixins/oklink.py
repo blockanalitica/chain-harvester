@@ -5,7 +5,6 @@ import urllib.parse
 from environs import env
 
 from chain_harvester.exceptions import ChainException
-from chain_harvester_async.adapters import defillama
 from chain_harvester_async.mixins.base import BaseExplorerMixin
 from chain_harvester_async.utils.http import retry_get_json
 
@@ -42,6 +41,3 @@ class OKLinkMixin(BaseExplorerMixin):
 
         abi = json.loads(data["data"][0]["contractAbi"])
         return abi
-
-    async def get_closest_block_before_timestamp(self, timestamp):
-        return await defillama.get_closest_block_before_timestamp(self, timestamp)

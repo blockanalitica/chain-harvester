@@ -1,10 +1,15 @@
 from datetime import UTC, date, datetime
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from chain_harvester.exceptions import ChainException
 from chain_harvester_async.blocks import BlockStore
-from chain_harvester_async.networks import EthereumMainnetChain
+from chain_harvester_async.networks import (
+    EthereumMainnetChain,
+    HyperliquidMainnetChain,
+    XLayerMainnetChain,
+)
 
 RPC_NODES = {"ethereum": {"mainnet": "http://localhost:8545"}}
 
@@ -104,3 +109,66 @@ async def test_get_closing_block_info_saves_the_corrected_block(chain, monkeypat
 
     assert block["number"] == CLOSING_BLOCK
     assert chain.block_store.saved == [CLOSING_BLOCK]
+
+
+def explorer_returns(response):
+    return patch(
+        "chain_harvester_async.mixins.etherscan.retry_get_json", AsyncMock(return_value=response)
+    )
+
+
+def defillama_returns(block_number):
+    return patch(
+        "chain_harvester_async.adapters.defillama.retry_get_json",
+        AsyncMock(return_value={"height": block_number, "timestamp": GENESIS + 2 * block_number}),
+    )
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {
+            "status": "0",
+            "message": "NOTOK",
+            "result": "Free API access is not supported for this chain.",
+        },
+        {"status": "1", "message": "OK", "result": "Error! No closest block found"},
+    ],
+)
+async def test_get_closest_block_before_timestamp_falls_back_to_defillama(chain, response):
+    with explorer_returns(response), defillama_returns(CLOSING_BLOCK) as defillama:
+        assert await chain.get_closest_block_before_timestamp(END_OF_DAY) == CLOSING_BLOCK
+
+    defillama.assert_awaited_once_with(f"https://coins.llama.fi/block/ethereum/{END_OF_DAY}")
+
+
+async def test_get_closest_block_before_timestamp_uses_explorer(chain):
+    response = {"status": "1", "message": "OK", "result": str(CLOSING_BLOCK)}
+    with explorer_returns(response), defillama_returns(0) as defillama:
+        assert await chain.get_closest_block_before_timestamp(END_OF_DAY) == CLOSING_BLOCK
+
+    defillama.assert_not_awaited()
+
+
+async def test_get_closing_block_info_falls_back_to_defillama(chain):
+    response = {"status": "0", "message": "NOTOK", "result": "Max calls per sec rate limit"}
+    with explorer_returns(response), defillama_returns(CLOSING_BLOCK - 3):
+        block = await chain.get_closing_block_info(date(2026, 9, 25))
+
+    assert block["number"] == CLOSING_BLOCK
+
+
+@pytest.mark.parametrize(
+    ("chain_class", "name"),
+    [(HyperliquidMainnetChain, "hyperliquid"), (XLayerMainnetChain, "xlayer")],
+)
+async def test_get_closest_block_before_timestamp_uses_defillama(chain_class, name):
+    chain = chain_class(rpc="http://localhost:8545")
+    with (
+        explorer_returns({"status": "1", "message": "OK", "result": "1"}) as explorer,
+        defillama_returns(CLOSING_BLOCK) as defillama,
+    ):
+        assert await chain.get_closest_block_before_timestamp(END_OF_DAY) == CLOSING_BLOCK
+
+    explorer.assert_not_awaited()
+    defillama.assert_awaited_once_with(f"https://coins.llama.fi/block/{name}/{END_OF_DAY}")

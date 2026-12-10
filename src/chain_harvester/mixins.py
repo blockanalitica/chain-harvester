@@ -5,8 +5,10 @@ import urllib.parse
 import requests
 from environs import env
 
+from chain_harvester.adapters import defillama
 from chain_harvester.exceptions import ChainException
 from chain_harvester.http import retry_get_json
+from chain_harvester.utils.explorer import parse_block_number
 
 log = logging.getLogger(__name__)
 
@@ -58,8 +60,7 @@ class EtherscanMixin:
         }
         url = f"{self.etherscan_url}/api?{urllib.parse.urlencode(query_params)}"
         data = retry_get_json(url)
-        result = int(data["result"])
-        return result
+        return parse_block_number(self.etherscan_url, data)
 
 
 class BlockscoutMixin:
@@ -108,8 +109,7 @@ class BlockscoutMixin:
         }
         url = f"{self.blockscout_url}?{urllib.parse.urlencode(query_params)}"
         data = retry_get_json(url, headers=self.headers)
-        result = int(data["result"]["blockNumber"])
-        return result
+        return parse_block_number(self.blockscout_url, data)
 
 
 class RoutescanMixin:
@@ -148,8 +148,7 @@ class RoutescanMixin:
         }
         url = f"{self._get_url()}?{urllib.parse.urlencode(query_params)}"
         data = retry_get_json(url)
-        result = int(data["result"])
-        return result
+        return parse_block_number("routescan", data)
 
 
 class FilfoxMixin:
@@ -257,24 +256,7 @@ class OKLinkMixin:
         return abi
 
     def get_block_for_timestamp_fallback(self, timestamp):
-        data = retry_get_json(f"https://coins.llama.fi/block/{self.chain}/{timestamp}")
-        block_number = data["height"]
-        block_ts = data["timestamp"]
-        tries = 0
-
-        while block_ts > timestamp:
-            if tries > 5:
-                log.error(
-                    "Couldn't find closest block before %s. Using %s as closest alternative",
-                    timestamp,
-                    block_number,
-                )
-                break
-            block_number -= 1
-            block_ts = self.get_block_info(block_number).timestamp
-            tries += 1
-
-        return block_number
+        return defillama.get_closest_block_before_timestamp(self, timestamp)
 
 
 class TempoMixin:

@@ -3,6 +3,7 @@ import logging
 import urllib.parse
 
 from chain_harvester.exceptions import ChainException
+from chain_harvester.utils.explorer import parse_block_number
 from chain_harvester_async.mixins.base import BaseExplorerMixin
 from chain_harvester_async.utils.http import retry_get_json
 
@@ -36,7 +37,7 @@ class RoutescanMixin(BaseExplorerMixin):
         abi = json.loads(data["result"])
         return abi
 
-    async def get_closest_block_before_timestamp(self, timestamp):
+    async def get_explorer_block_before_timestamp(self, timestamp):
         query_params = {
             "module": "block",
             "action": "getblocknobytime",
@@ -45,5 +46,4 @@ class RoutescanMixin(BaseExplorerMixin):
         }
         url = f"{self._get_url()}?{urllib.parse.urlencode(query_params)}"
         data = await retry_get_json(url)
-        result = int(data["result"])
-        return result
+        return parse_block_number("routescan", data)

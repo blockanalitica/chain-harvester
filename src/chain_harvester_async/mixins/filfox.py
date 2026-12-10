@@ -28,12 +28,3 @@ class FilfoxMixin(BaseExplorerMixin):
 
         abi = json.loads(data["abi"])
         return abi
-
-    async def get_closest_block_before_timestamp(self, timestamp):
-        """
-        Filfox API does not support fetching blocks by timestamp.
-        Implemented to satisfy mixin interface.
-        """
-        raise NotImplementedError(
-            "FilfoxMixin: fetching a block by timestamp is not supported by Filfox API"
-        )

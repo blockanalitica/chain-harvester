@@ -1299,7 +1299,20 @@ class Chain:
         return await self.get_closest_block_before_timestamp(timestamp)
 
     async def get_closest_block_before_timestamp(self, timestamp):
-        raise NotImplementedError
+        try:
+            block_number = await self.get_explorer_block_before_timestamp(timestamp)
+        except Exception as e:
+            log.warning(
+                "Explorer lookup of %s block before %s failed (%s). Using defillama",
+                self.chain,
+                timestamp,
+                e,
+            )
+            block_number = None
+
+        if block_number is None:
+            block_number = await defillama.get_closest_block_before_timestamp(self, timestamp)
+        return block_number
 
     async def get_block_for_timestamp(self, timestamp):
         # TODO: remove this method
@@ -1334,16 +1347,7 @@ class Chain:
 
         if not block:
             timestamp = int(datetime.combine(for_date, datetime.max.time(), tzinfo=UTC).timestamp())
-            try:
-                block_number = await self.get_closest_block_before_timestamp(timestamp)
-            except Exception:
-                log.exception(
-                    "Failed to retrieve closest block before timestamp %s. Using defillama as "
-                    "fallback",
-                    timestamp,
-                )
-                block_number = await defillama.get_closest_block_before_timestamp(self, timestamp)
-
+            block_number = await self.get_closest_block_before_timestamp(timestamp)
             block = await self.find_closing_block(timestamp, block_number)
             if self.block_store:
                 await self.block_store.save_closing_block(self.chain_id, block)

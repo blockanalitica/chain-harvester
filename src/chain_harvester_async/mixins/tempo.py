@@ -36,7 +36,7 @@ class TempoMixin(BaseExplorerMixin):
         abi = data["abi"]
         return abi
 
-    async def get_closest_block_before_timestamp(self, timestamp):
+    async def get_explorer_block_before_timestamp(self, timestamp):
         url = f"https://coins.llama.fi/block/tempo/{timestamp}"
         response = await retry_get_json(url)
         block_number = response["height"]

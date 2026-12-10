@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from chain_harvester.exceptions import ChainException
 from chain_harvester.http import retry_get_json
 from chain_harvester.utils import chunks
 
@@ -118,3 +119,17 @@ def get_token_prices(addresses, timestamp, network="ethereum"):
         )
         prices.update(results)
     return prices
+
+
+def get_closest_block_before_timestamp(chain, timestamp):
+    block = retry_get_json(f"{LLAMA_COINS_API_URL}block/{chain.chain}/{timestamp}", timeout=5)
+    block_number = block["height"]
+    block_timestamp = block["timestamp"]
+
+    while block_timestamp > timestamp:
+        if block_number == 0:
+            raise ChainException(f"No {chain.chain} block at or before {timestamp}")
+        block_number -= 1
+        block_timestamp = chain.get_timestamp_for_block(block_number)
+
+    return block_number

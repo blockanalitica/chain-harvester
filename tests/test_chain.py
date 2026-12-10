@@ -12,6 +12,7 @@ from chain_harvester.chain import Chain
 from chain_harvester.exceptions import ChainException
 from chain_harvester.networks.base.mainnet import BaseMainnetChain
 from chain_harvester.networks.ethereum.mainnet import EthereumMainnetChain
+from chain_harvester.networks.gnosis.mainnet import GnosisMainnetChain
 
 RPC_NODES = {"ethereum": {"mainnet": "http://localhost:8545"}}
 
@@ -36,7 +37,7 @@ def test__rpc_nodes():
 def test_base_get_block_for_timestamp_uses_defillama(tmp_path, timestamp):
     chain = BaseMainnetChain(rpc="http://localhost:8545", abis_path=tmp_path)
     with patch(
-        "chain_harvester.networks.base.mainnet.retry_get_json",
+        "chain_harvester.adapters.defillama.retry_get_json",
         return_value={"height": 16_605_326, "timestamp": 1_719_999_999},
     ) as lookup:
         assert chain.get_block_for_timestamp(timestamp) == 16_605_326
@@ -48,7 +49,7 @@ def test_base_get_block_for_timestamp_corrects_a_later_block(tmp_path):
     chain = BaseMainnetChain(rpc="http://localhost:8545", abis_path=tmp_path)
     with (
         patch(
-            "chain_harvester.networks.base.mainnet.retry_get_json",
+            "chain_harvester.adapters.defillama.retry_get_json",
             return_value={"height": 16_605_327, "timestamp": 1_720_000_001},
         ),
         patch.object(chain, "get_timestamp_for_block", return_value=1_719_999_999) as lookup,
@@ -62,12 +63,67 @@ def test_base_get_block_for_timestamp_before_genesis(tmp_path):
     chain = BaseMainnetChain(rpc="http://localhost:8545", abis_path=tmp_path)
     with (
         patch(
-            "chain_harvester.networks.base.mainnet.retry_get_json",
+            "chain_harvester.adapters.defillama.retry_get_json",
             return_value={"height": 0, "timestamp": 1_686_789_347},
         ),
         pytest.raises(ChainException, match="No base block at or before 1686789346"),
     ):
         chain.get_block_for_timestamp(1_686_789_346)
+
+
+def test_gnosis_get_block_for_timestamp_uses_defillama(tmp_path):
+    chain = GnosisMainnetChain(rpc="http://localhost:8545", abis_path=tmp_path)
+    with patch(
+        "chain_harvester.adapters.defillama.retry_get_json",
+        return_value={"height": 49_690_896, "timestamp": 1_796_774_395},
+    ) as lookup:
+        assert chain.get_block_for_timestamp(1_796_774_399) == 49_690_896
+
+    lookup.assert_called_once_with("https://coins.llama.fi/block/gnosis/1796774399", timeout=5)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {
+            "status": "0",
+            "message": "NOTOK",
+            "result": "Free API access is not supported for this chain.",
+        },
+        {"status": "1", "message": "OK", "result": "Error! No closest block found"},
+        {"status": "0", "message": "NOTOK", "result": "Max calls per sec rate limit reached"},
+    ],
+)
+def test_get_block_for_timestamp_falls_back_to_defillama_when_explorer_fails(tmp_path, response):
+    chain = EthereumMainnetChain(
+        rpc="http://localhost:8545", etherscan_api_key="1234", abis_path=tmp_path
+    )
+    with (
+        patch("chain_harvester.mixins.retry_get_json", return_value=response),
+        patch(
+            "chain_harvester.adapters.defillama.retry_get_json",
+            return_value={"height": 21_000_000, "timestamp": 1_796_774_399},
+        ) as lookup,
+    ):
+        assert chain.get_block_for_timestamp(1_796_774_399) == 21_000_000
+
+    lookup.assert_called_once_with("https://coins.llama.fi/block/ethereum/1796774399", timeout=5)
+
+
+def test_get_block_for_timestamp_uses_explorer(tmp_path):
+    chain = EthereumMainnetChain(
+        rpc="http://localhost:8545", etherscan_api_key="1234", abis_path=tmp_path
+    )
+    with (
+        patch(
+            "chain_harvester.mixins.retry_get_json",
+            return_value={"status": "1", "message": "OK", "result": "21000000"},
+        ),
+        patch("chain_harvester.adapters.defillama.retry_get_json") as lookup,
+    ):
+        assert chain.get_block_for_timestamp(1_796_774_399) == 21_000_000
+
+    lookup.assert_not_called()
 
 
 def test__load_abi__abi():
