@@ -4,6 +4,7 @@ import urllib.parse
 from environs import env
 
 from chain_harvester.exceptions import ChainException
+from chain_harvester.utils.explorer import parse_block_number
 from chain_harvester_async.mixins.base import BaseExplorerMixin
 from chain_harvester_async.utils.http import retry_get_json
 
@@ -40,7 +41,7 @@ class BlockscoutMixin(BaseExplorerMixin):
             )
         return data["abi"]
 
-    async def get_closest_block_before_timestamp(self, timestamp):
+    async def get_explorer_block_before_timestamp(self, timestamp):
         query_params = {
             "chainid": self.chain_id,
             "module": "block",
@@ -50,5 +51,4 @@ class BlockscoutMixin(BaseExplorerMixin):
         }
         url = f"{self.blockscout_url}/?{urllib.parse.urlencode(query_params)}"
         data = await retry_get_json(url, headers=self.headers, timeout=45)
-        result = int(data["result"]["blockNumber"])
-        return result
+        return parse_block_number(self.blockscout_url, data)

@@ -16,6 +16,7 @@ from web3._utils.rpc_abi import RPC
 from web3.exceptions import ContractLogicError, Web3RPCError
 from web3.middleware import ExtraDataToPOAMiddleware, validation
 
+from chain_harvester.adapters import defillama
 from chain_harvester.chainlink import get_usd_price_feed_for_asset_symbol
 from chain_harvester.constants import CHAINS, MULTICALL3_ADDRESSES, NULL_ADDRESS
 from chain_harvester.decoders import (
@@ -37,6 +38,8 @@ validation.METHODS_TO_VALIDATE = set(validation.METHODS_TO_VALIDATE) - {RPC.eth_
 
 
 class Chain:
+    explorer_block_lookup = True
+
     def __init__(
         self,
         chain,
@@ -680,7 +683,21 @@ class Chain:
         Returns:
             int: The block number.
         """
-        return self.get_block_for_timestamp_fallback(timestamp)
+        if not self.explorer_block_lookup:
+            return defillama.get_closest_block_before_timestamp(self, timestamp)
+
+        try:
+            return self.get_block_for_timestamp_fallback(timestamp)
+        except NotImplementedError:
+            raise
+        except Exception as e:
+            log.warning(
+                "Explorer lookup of %s block before %s failed (%s). Using defillama",
+                self.chain,
+                timestamp,
+                e,
+            )
+            return defillama.get_closest_block_before_timestamp(self, timestamp)
 
     def get_block_for_timestamp_fallback(self, timestamp):
         raise NotImplementedError

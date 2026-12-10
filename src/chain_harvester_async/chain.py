@@ -55,6 +55,7 @@ validation.METHODS_TO_VALIDATE = set(validation.METHODS_TO_VALIDATE) - {RPC.eth_
 
 class Chain:
     latest_block_offset = 5
+    explorer_block_lookup = True
 
     def __init__(
         self,
@@ -1299,7 +1300,21 @@ class Chain:
         return await self.get_closest_block_before_timestamp(timestamp)
 
     async def get_closest_block_before_timestamp(self, timestamp):
-        raise NotImplementedError
+        if not self.explorer_block_lookup:
+            return await defillama.get_closest_block_before_timestamp(self, timestamp)
+
+        try:
+            return await self.get_explorer_block_before_timestamp(timestamp)
+        except NotImplementedError:
+            raise
+        except Exception as e:
+            log.warning(
+                "Explorer lookup of %s block before %s failed (%s). Using defillama",
+                self.chain,
+                timestamp,
+                e,
+            )
+            return await defillama.get_closest_block_before_timestamp(self, timestamp)
 
     async def get_block_for_timestamp(self, timestamp):
         # TODO: remove this method
@@ -1334,16 +1349,7 @@ class Chain:
 
         if not block:
             timestamp = int(datetime.combine(for_date, datetime.max.time(), tzinfo=UTC).timestamp())
-            try:
-                block_number = await self.get_closest_block_before_timestamp(timestamp)
-            except Exception:
-                log.exception(
-                    "Failed to retrieve closest block before timestamp %s. Using defillama as "
-                    "fallback",
-                    timestamp,
-                )
-                block_number = await defillama.get_closest_block_before_timestamp(self, timestamp)
-
+            block_number = await self.get_closest_block_before_timestamp(timestamp)
             block = await self.find_closing_block(timestamp, block_number)
             if self.block_store:
                 await self.block_store.save_closing_block(self.chain_id, block)

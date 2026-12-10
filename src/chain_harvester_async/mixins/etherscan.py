@@ -5,6 +5,7 @@ import urllib.parse
 from environs import env
 
 from chain_harvester.exceptions import ChainException
+from chain_harvester.utils.explorer import parse_block_number
 from chain_harvester_async.mixins.base import BaseExplorerMixin
 from chain_harvester_async.utils.http import retry_get_json
 
@@ -48,7 +49,7 @@ class EtherscanMixin(BaseExplorerMixin):
         abi = json.loads(data["result"])
         return abi
 
-    async def get_closest_block_before_timestamp(self, timestamp):
+    async def get_explorer_block_before_timestamp(self, timestamp):
         query_params = {
             "chainid": self.chain_id,
             "module": "block",
@@ -59,9 +60,4 @@ class EtherscanMixin(BaseExplorerMixin):
         }
         url = f"{self.etherscan_url}/api?{urllib.parse.urlencode(query_params)}"
         data = await retry_get_json(url)
-
-        if data["status"] != "1":
-            raise ChainException(f"Request to {self.etherscan_url} failed: {data['result']}")
-
-        result = int(data["result"])
-        return result
+        return parse_block_number(self.etherscan_url, data)

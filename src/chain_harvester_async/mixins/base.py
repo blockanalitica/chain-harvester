@@ -7,7 +7,7 @@ class BaseExplorerMixin:
     async def get_abi_from_source(self, contract_address):
         raise NotImplementedError(f"{self.__class__.__name__} must implement get_abi_from_source()")
 
-    async def get_closest_block_before_timestamp(self, timestamp):
+    async def get_explorer_block_before_timestamp(self, timestamp):
         raise NotImplementedError(
-            f"{self.__class__.__name__} must implement get_closest_block_before_timestamp()"
+            f"{self.__class__.__name__} does not support block lookup by timestamp"
         )
