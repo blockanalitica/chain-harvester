@@ -5,7 +5,6 @@ import urllib.parse
 import requests
 from environs import env
 
-from chain_harvester.adapters import defillama
 from chain_harvester.exceptions import ChainException
 from chain_harvester.http import retry_get_json
 from chain_harvester.utils.explorer import parse_block_number
@@ -152,6 +151,8 @@ class RoutescanMixin:
 
 
 class FilfoxMixin:
+    explorer_block_lookup = False
+
     def get_abi_from_source(self, contract_address):
         log.error("ABI for %s was fetched from filfox. Add it to abis folder!", contract_address)
 
@@ -167,15 +168,6 @@ class FilfoxMixin:
 
         abi = json.loads(data["abi"])
         return abi
-
-    def get_block_for_timestamp_fallback(self, timestamp):
-        """
-        Filfox API does not support fetching blocks by timestamp.
-        Implemented to satisfy mixin interface.
-        """
-        raise NotImplementedError(
-            "FilfoxMixin: fetching a block by timestamp is not supported by Filfox API"
-        )
 
 
 class TenderlyMixin:
@@ -219,6 +211,8 @@ class TenderlyMixin:
 
 
 class OKLinkMixin:
+    explorer_block_lookup = False
+
     def __init__(
         self,
         oklink_chain_short_name,
@@ -255,11 +249,10 @@ class OKLinkMixin:
         abi = json.loads(data["data"][0]["contractAbi"])
         return abi
 
-    def get_block_for_timestamp_fallback(self, timestamp):
-        return defillama.get_closest_block_before_timestamp(self, timestamp)
-
 
 class TempoMixin:
+    explorer_block_lookup = False
+
     def __init__(
         self,
         *args,
@@ -284,12 +277,3 @@ class TempoMixin:
 
         abi = data["abi"]
         return abi
-
-    def get_block_for_timestamp_fallback(self, timestamp):
-        """
-        Tempo API does not support fetching blocks by timestamp.
-        Implemented to satisfy mixin interface.
-        """
-        raise NotImplementedError(
-            "TempoMixin: fetching a block by timestamp is not supported by Tempo API"
-        )

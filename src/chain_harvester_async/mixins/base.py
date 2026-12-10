@@ -8,4 +8,6 @@ class BaseExplorerMixin:
         raise NotImplementedError(f"{self.__class__.__name__} must implement get_abi_from_source()")
 
     async def get_explorer_block_before_timestamp(self, timestamp):
-        return None
+        raise NotImplementedError(
+            f"{self.__class__.__name__} does not support block lookup by timestamp"
+        )

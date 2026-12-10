@@ -1,3 +1,4 @@
+import logging
 from decimal import Decimal
 
 from chain_harvester.exceptions import ChainException
@@ -5,6 +6,8 @@ from chain_harvester.http import retry_get_json
 from chain_harvester.utils import chunks
 
 LLAMA_COINS_API_URL = "https://coins.llama.fi/"
+
+log = logging.getLogger(__name__)
 
 
 def fetch_current_price(coins):
@@ -126,10 +129,20 @@ def get_closest_block_before_timestamp(chain, timestamp):
     block_number = block["height"]
     block_timestamp = block["timestamp"]
 
+    tries = 0
     while block_timestamp > timestamp:
         if block_number == 0:
             raise ChainException(f"No {chain.chain} block at or before {timestamp}")
+        if tries > 5:
+            log.error(
+                "Couldn't find closest %s block before %s. Using %s as closest alternative",
+                chain.chain,
+                timestamp,
+                block_number,
+            )
+            break
         block_number -= 1
         block_timestamp = chain.get_timestamp_for_block(block_number)
+        tries += 1
 
     return block_number

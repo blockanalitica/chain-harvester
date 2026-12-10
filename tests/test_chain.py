@@ -12,7 +12,11 @@ from chain_harvester.chain import Chain
 from chain_harvester.exceptions import ChainException
 from chain_harvester.networks.base.mainnet import BaseMainnetChain
 from chain_harvester.networks.ethereum.mainnet import EthereumMainnetChain
+from chain_harvester.networks.filecoin.mainnet import FilecoinMainnetChain
 from chain_harvester.networks.gnosis.mainnet import GnosisMainnetChain
+from chain_harvester.networks.tempo.mainnet import TempoMainnetChain
+from chain_harvester.networks.tenderly.testnet import TenderlyTestNetChain
+from chain_harvester.networks.xlayer.mainnet import XLayerMainnetChain
 
 RPC_NODES = {"ethereum": {"mainnet": "http://localhost:8545"}}
 
@@ -71,17 +75,6 @@ def test_base_get_block_for_timestamp_before_genesis(tmp_path):
         chain.get_block_for_timestamp(1_686_789_346)
 
 
-def test_gnosis_get_block_for_timestamp_uses_defillama(tmp_path):
-    chain = GnosisMainnetChain(rpc="http://localhost:8545", abis_path=tmp_path)
-    with patch(
-        "chain_harvester.adapters.defillama.retry_get_json",
-        return_value={"height": 49_690_896, "timestamp": 1_796_774_395},
-    ) as lookup:
-        assert chain.get_block_for_timestamp(1_796_774_399) == 49_690_896
-
-    lookup.assert_called_once_with("https://coins.llama.fi/block/gnosis/1796774399", timeout=5)
-
-
 @pytest.mark.parametrize(
     "response",
     [
@@ -124,6 +117,58 @@ def test_get_block_for_timestamp_uses_explorer(tmp_path):
         assert chain.get_block_for_timestamp(1_796_774_399) == 21_000_000
 
     lookup.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("chain_class", "name"),
+    [
+        (FilecoinMainnetChain, "filecoin"),
+        (GnosisMainnetChain, "gnosis"),
+        (TempoMainnetChain, "tempo"),
+        (XLayerMainnetChain, "xlayer"),
+    ],
+)
+def test_get_block_for_timestamp_uses_defillama(tmp_path, chain_class, name):
+    chain = chain_class(rpc="http://localhost:8545", abis_path=tmp_path)
+    with patch(
+        "chain_harvester.adapters.defillama.retry_get_json",
+        return_value={"height": 49_690_896, "timestamp": 1_796_774_395},
+    ) as lookup:
+        assert chain.get_block_for_timestamp(1_796_774_399) == 49_690_896
+
+    lookup.assert_called_once_with(f"https://coins.llama.fi/block/{name}/1796774399", timeout=5)
+
+
+def test_get_block_for_timestamp_fails_without_a_lookup(tmp_path):
+    chain = TenderlyTestNetChain(
+        rpc="http://localhost:8545",
+        abis_path=tmp_path,
+        account="a",
+        project="p",
+        testnet_id="t",
+        api_key="k",
+    )
+    with (
+        patch("chain_harvester.adapters.defillama.retry_get_json") as lookup,
+        pytest.raises(NotImplementedError),
+    ):
+        chain.get_block_for_timestamp(1_796_774_399)
+
+    lookup.assert_not_called()
+
+
+def test_defillama_walk_back_is_capped(tmp_path):
+    chain = BaseMainnetChain(rpc="http://localhost:8545", abis_path=tmp_path)
+    with (
+        patch(
+            "chain_harvester.adapters.defillama.retry_get_json",
+            return_value={"height": 16_605_400, "timestamp": 1_720_000_100},
+        ),
+        patch.object(chain, "get_timestamp_for_block", return_value=1_720_000_050) as lookup,
+    ):
+        assert chain.get_block_for_timestamp(1_720_000_000) == 16_605_394
+
+    assert lookup.call_count == 6
 
 
 def test__load_abi__abi():

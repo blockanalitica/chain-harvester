@@ -12,6 +12,8 @@ log = logging.getLogger(__name__)
 
 
 class OKLinkMixin(BaseExplorerMixin):
+    explorer_block_lookup = False
+
     def __init__(self, oklink_chain_short_name=None, oklink_api_key=None, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.oklink_chain_short_name = oklink_chain_short_name

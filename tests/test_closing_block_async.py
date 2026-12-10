@@ -6,11 +6,15 @@ import pytest
 from chain_harvester.exceptions import ChainException
 from chain_harvester_async.blocks import BlockStore
 from chain_harvester_async.networks import (
+    ElysiumMainnetChain,
     EthereumMainnetChain,
+    FilecoinMainnetChain,
     GnosisMainnetChain,
     HyperliquidMainnetChain,
     PlasmaMainnetChain,
     RobinhoodMainnetChain,
+    TempoMainnetChain,
+    TenderlyTestnetChain,
     XLayerMainnetChain,
 )
 
@@ -164,8 +168,10 @@ async def test_get_closing_block_info_falls_back_to_defillama(chain):
 @pytest.mark.parametrize(
     ("chain_class", "name"),
     [
+        (FilecoinMainnetChain, "filecoin"),
         (GnosisMainnetChain, "gnosis"),
         (HyperliquidMainnetChain, "hyperliquid"),
+        (TempoMainnetChain, "tempo"),
         (XLayerMainnetChain, "xlayer"),
     ],
 )
@@ -194,6 +200,11 @@ async def test_get_closest_block_before_timestamp_uses_defillama(chain_class, na
             "blockscout",
             {"status": "0", "message": "Block does not exist", "result": None},
         ),
+        (
+            ElysiumMainnetChain,
+            "kinetiq",
+            {"status": "0", "message": "Block does not exist", "result": None},
+        ),
     ],
 )
 async def test_explorer_failures_fall_back_to_defillama(chain_class, mixin, response):
@@ -208,3 +219,13 @@ async def test_explorer_failures_fall_back_to_defillama(chain_class, mixin, resp
         assert await chain.get_closest_block_before_timestamp(END_OF_DAY) == CLOSING_BLOCK
 
     defillama.assert_awaited_once_with(f"https://coins.llama.fi/block/{chain.chain}/{END_OF_DAY}")
+
+
+async def test_get_closest_block_before_timestamp_fails_without_a_lookup():
+    chain = TenderlyTestnetChain(
+        rpc="http://localhost:8545", account="a", project="p", testnet_id="t", api_key="k"
+    )
+    with defillama_returns(CLOSING_BLOCK) as defillama, pytest.raises(NotImplementedError):
+        await chain.get_closest_block_before_timestamp(END_OF_DAY)
+
+    defillama.assert_not_awaited()

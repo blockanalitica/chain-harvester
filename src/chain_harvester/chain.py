@@ -38,6 +38,8 @@ validation.METHODS_TO_VALIDATE = set(validation.METHODS_TO_VALIDATE) - {RPC.eth_
 
 
 class Chain:
+    explorer_block_lookup = True
+
     def __init__(
         self,
         chain,
@@ -681,8 +683,13 @@ class Chain:
         Returns:
             int: The block number.
         """
+        if not self.explorer_block_lookup:
+            return defillama.get_closest_block_before_timestamp(self, timestamp)
+
         try:
             return self.get_block_for_timestamp_fallback(timestamp)
+        except NotImplementedError:
+            raise
         except Exception as e:
             log.warning(
                 "Explorer lookup of %s block before %s failed (%s). Using defillama",

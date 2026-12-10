@@ -55,6 +55,7 @@ validation.METHODS_TO_VALIDATE = set(validation.METHODS_TO_VALIDATE) - {RPC.eth_
 
 class Chain:
     latest_block_offset = 5
+    explorer_block_lookup = True
 
     def __init__(
         self,
@@ -1299,8 +1300,13 @@ class Chain:
         return await self.get_closest_block_before_timestamp(timestamp)
 
     async def get_closest_block_before_timestamp(self, timestamp):
+        if not self.explorer_block_lookup:
+            return await defillama.get_closest_block_before_timestamp(self, timestamp)
+
         try:
-            block_number = await self.get_explorer_block_before_timestamp(timestamp)
+            return await self.get_explorer_block_before_timestamp(timestamp)
+        except NotImplementedError:
+            raise
         except Exception as e:
             log.warning(
                 "Explorer lookup of %s block before %s failed (%s). Using defillama",
@@ -1308,11 +1314,7 @@ class Chain:
                 timestamp,
                 e,
             )
-            block_number = None
-
-        if block_number is None:
-            block_number = await defillama.get_closest_block_before_timestamp(self, timestamp)
-        return block_number
+            return await defillama.get_closest_block_before_timestamp(self, timestamp)
 
     async def get_block_for_timestamp(self, timestamp):
         # TODO: remove this method

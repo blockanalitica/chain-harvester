@@ -3,6 +3,7 @@ import logging
 import urllib.parse
 
 from chain_harvester.exceptions import ChainException
+from chain_harvester.utils.explorer import parse_block_number
 from chain_harvester_async.mixins.base import BaseExplorerMixin
 from chain_harvester_async.utils.http import retry_get_json
 
@@ -44,14 +45,5 @@ class KinetiqMixin(BaseExplorerMixin):
             "closest": "before",
         }
         url = f"{self.kinetiq_url}?{urllib.parse.urlencode(query_params)}"
-        try:
-            data = await retry_get_json(url, timeout=30)
-            return int(data["result"]["blockNumber"])
-        except Exception as e:
-            log.warning(
-                "Failed to get closest block before %s from %s (%s), searching from chain head",
-                timestamp,
-                self.kinetiq_url,
-                e,
-            )
-            return await self.get_latest_block_number(offset=0)
+        data = await retry_get_json(url, timeout=30)
+        return parse_block_number(self.kinetiq_url, data)

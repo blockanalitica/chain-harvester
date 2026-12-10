@@ -8,6 +8,8 @@ log = logging.getLogger(__name__)
 
 
 class FilfoxMixin(BaseExplorerMixin):
+    explorer_block_lookup = False
+
     async def get_abi_from_source(self, contract_address):
         log.error(
             "ABI for %s was fetched from filfox. Add it to abis folder!",
