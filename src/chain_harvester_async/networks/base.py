@@ -14,6 +14,7 @@ log = logging.getLogger(__name__)
 
 class BaseMainnetChain(BlockscoutMixin, Chain):
     latest_block_offset = 30
+    explorer_block_lookup = False
 
     def __init__(self, *args, etherscan_api_key=None, **kwargs):
         self.etherscan_api_key = etherscan_api_key or env("ETHERSCAN_API_KEY", None)

@@ -1,5 +1,7 @@
+import asyncio
 import json
 import logging
+import random
 import urllib.parse
 
 from environs import env
@@ -10,6 +12,13 @@ from chain_harvester_async.mixins.base import BaseExplorerMixin
 from chain_harvester_async.utils.http import retry_get_json
 
 log = logging.getLogger(__name__)
+
+RATE_LIMIT_RETRIES = 4
+RATE_LIMIT_BACKOFF = 1
+
+
+def is_rate_limited(data):
+    return data.get("status") == "0" and "rate limit" in str(data.get("result")).lower()
 
 
 class EtherscanMixin(BaseExplorerMixin):
@@ -23,6 +32,21 @@ class EtherscanMixin(BaseExplorerMixin):
         self.etherscan_url = "https://api.etherscan.io/v2"
         super().__init__(*args, **kwargs)
 
+    async def _get_etherscan_json(self, url, **kwargs):
+        for attempt in range(RATE_LIMIT_RETRIES + 1):
+            data = await retry_get_json(url, **kwargs)
+            if not is_rate_limited(data) or attempt == RATE_LIMIT_RETRIES:
+                return data
+            delay = RATE_LIMIT_BACKOFF * 2**attempt + random.uniform(0, RATE_LIMIT_BACKOFF)  # noqa: S311
+            log.info(
+                "Etherscan rate limit reached (%s). Retrying in %.1f seconds (attempt %s/%s)",
+                data.get("result"),
+                delay,
+                attempt + 1,
+                RATE_LIMIT_RETRIES,
+            )
+            await asyncio.sleep(delay)
+
     async def get_abi_from_source(self, contract_address):
         query_params = {
             "chainid": self.chain_id,
@@ -34,7 +58,7 @@ class EtherscanMixin(BaseExplorerMixin):
         url = f"{self.etherscan_url}/api?{urllib.parse.urlencode(query_params)}"
 
         try:
-            data = await retry_get_json(url, timeout=5)
+            data = await self._get_etherscan_json(url, timeout=5)
         except TimeoutError:
             log.exception(
                 "Timeout when getting abi from %s",
@@ -59,5 +83,5 @@ class EtherscanMixin(BaseExplorerMixin):
             "apikey": self.etherscan_api_key,
         }
         url = f"{self.etherscan_url}/api?{urllib.parse.urlencode(query_params)}"
-        data = await retry_get_json(url)
+        data = await self._get_etherscan_json(url)
         return parse_block_number(self.etherscan_url, data)

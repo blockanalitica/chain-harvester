@@ -6,6 +6,7 @@ import pytest
 from chain_harvester.exceptions import ChainException
 from chain_harvester_async.blocks import BlockStore
 from chain_harvester_async.networks import (
+    BaseMainnetChain,
     ElysiumMainnetChain,
     EthereumMainnetChain,
     FilecoinMainnetChain,
@@ -124,6 +125,12 @@ def explorer_returns(response):
     )
 
 
+def explorer_responds(*responses):
+    return patch(
+        "chain_harvester_async.mixins.etherscan.retry_get_json", AsyncMock(side_effect=responses)
+    )
+
+
 def defillama_returns(block_number):
     return patch(
         "chain_harvester_async.adapters.defillama.retry_get_json",
@@ -158,11 +165,77 @@ async def test_get_closest_block_before_timestamp_uses_explorer(chain):
 
 
 async def test_get_closing_block_info_falls_back_to_defillama(chain):
-    response = {"status": "0", "message": "NOTOK", "result": "Max calls per sec rate limit"}
+    response = {"status": "0", "message": "NOTOK", "result": "Invalid API Key"}
     with explorer_returns(response), defillama_returns(CLOSING_BLOCK - 3):
         block = await chain.get_closing_block_info(date(2026, 9, 25))
 
     assert block["number"] == CLOSING_BLOCK
+
+
+RATE_LIMITED = {
+    "status": "0",
+    "message": "NOTOK",
+    "result": "Max calls per sec rate limit reached (3/sec)",
+}
+
+
+def no_sleep():
+    return patch("chain_harvester_async.mixins.etherscan.asyncio.sleep", AsyncMock())
+
+
+async def test_get_closest_block_before_timestamp_retries_etherscan_rate_limit(chain):
+    responses = [RATE_LIMITED, RATE_LIMITED, {"status": "1", "result": str(CLOSING_BLOCK)}]
+    with (
+        explorer_responds(*responses) as explorer,
+        no_sleep() as sleep,
+        defillama_returns(0) as defillama,
+    ):
+        assert await chain.get_closest_block_before_timestamp(END_OF_DAY) == CLOSING_BLOCK
+
+    assert explorer.await_count == 3
+    delays = [call.args[0] for call in sleep.await_args_list]
+    assert 1 <= delays[0] < 2
+    assert 2 <= delays[1] < 3
+    defillama.assert_not_awaited()
+
+
+async def test_get_closest_block_before_timestamp_falls_back_after_etherscan_rate_limit(chain):
+    with (
+        explorer_returns(RATE_LIMITED) as explorer,
+        no_sleep() as sleep,
+        defillama_returns(CLOSING_BLOCK) as defillama,
+    ):
+        assert await chain.get_closest_block_before_timestamp(END_OF_DAY) == CLOSING_BLOCK
+
+    assert explorer.await_count == 5
+    assert sleep.await_count == 4
+    defillama.assert_awaited_once_with(f"https://coins.llama.fi/block/ethereum/{END_OF_DAY}")
+
+
+async def test_get_abi_from_source_retries_etherscan_rate_limit(chain):
+    responses = [RATE_LIMITED, {"status": "1", "result": "[]"}]
+    with (
+        explorer_responds(*responses) as explorer,
+        no_sleep(),
+    ):
+        assert await chain.get_abi_from_source("0xabc") == []
+
+    assert explorer.await_count == 2
+
+
+async def test_base_uses_defillama_not_blockscout():
+    chain = BaseMainnetChain(rpc="http://localhost:8545", blockscout_api_key="key")
+    with (
+        patch(
+            "chain_harvester_async.mixins.blockscout.retry_get_json",
+            AsyncMock(return_value={"status": "1", "result": "1"}),
+        ) as blockscout,
+        defillama_returns(CLOSING_BLOCK) as defillama,
+    ):
+        assert await chain.get_closest_block_before_timestamp(END_OF_DAY) == CLOSING_BLOCK
+
+    blockscout.assert_not_awaited()
+    defillama.assert_awaited_once_with(f"https://coins.llama.fi/block/base/{END_OF_DAY}")
 
 
 @pytest.mark.parametrize(
@@ -194,6 +267,11 @@ async def test_get_closest_block_before_timestamp_uses_defillama(chain_class, na
             PlasmaMainnetChain,
             "routescan",
             {"status": "0", "message": "NOTOK", "result": "Error! No closest block found"},
+        ),
+        (
+            PlasmaMainnetChain,
+            "routescan",
+            {"status": "0", "message": "NOTOK", "result": None},
         ),
         (
             RobinhoodMainnetChain,
