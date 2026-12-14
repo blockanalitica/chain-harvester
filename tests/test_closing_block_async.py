@@ -125,6 +125,12 @@ def explorer_returns(response):
     )
 
 
+def explorer_responds(*responses):
+    return patch(
+        "chain_harvester_async.mixins.etherscan.retry_get_json", AsyncMock(side_effect=responses)
+    )
+
+
 def defillama_returns(block_number):
     return patch(
         "chain_harvester_async.adapters.defillama.retry_get_json",
@@ -180,10 +186,7 @@ def no_sleep():
 async def test_get_closest_block_before_timestamp_retries_etherscan_rate_limit(chain):
     responses = [RATE_LIMITED, RATE_LIMITED, {"status": "1", "result": str(CLOSING_BLOCK)}]
     with (
-        patch(
-            "chain_harvester_async.mixins.etherscan.retry_get_json",
-            AsyncMock(side_effect=responses),
-        ) as explorer,
+        explorer_responds(*responses) as explorer,
         no_sleep() as sleep,
         defillama_returns(0) as defillama,
     ):
@@ -212,10 +215,7 @@ async def test_get_closest_block_before_timestamp_falls_back_after_etherscan_rat
 async def test_get_abi_from_source_retries_etherscan_rate_limit(chain):
     responses = [RATE_LIMITED, {"status": "1", "result": "[]"}]
     with (
-        patch(
-            "chain_harvester_async.mixins.etherscan.retry_get_json",
-            AsyncMock(side_effect=responses),
-        ) as explorer,
+        explorer_responds(*responses) as explorer,
         no_sleep(),
     ):
         assert await chain.get_abi_from_source("0xabc") == []

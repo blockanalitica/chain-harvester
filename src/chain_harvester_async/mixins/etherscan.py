@@ -33,9 +33,9 @@ class EtherscanMixin(BaseExplorerMixin):
         super().__init__(*args, **kwargs)
 
     async def _get_etherscan_json(self, url, **kwargs):
-        for attempt in range(RATE_LIMIT_RETRIES):
+        for attempt in range(RATE_LIMIT_RETRIES + 1):
             data = await retry_get_json(url, **kwargs)
-            if not is_rate_limited(data):
+            if not is_rate_limited(data) or attempt == RATE_LIMIT_RETRIES:
                 return data
             delay = RATE_LIMIT_BACKOFF * 2**attempt + random.uniform(0, RATE_LIMIT_BACKOFF)  # noqa: S311
             log.info(
@@ -46,7 +46,6 @@ class EtherscanMixin(BaseExplorerMixin):
                 RATE_LIMIT_RETRIES,
             )
             await asyncio.sleep(delay)
-        return await retry_get_json(url, **kwargs)
 
     async def get_abi_from_source(self, contract_address):
         query_params = {
