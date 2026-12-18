@@ -1349,6 +1349,7 @@ class Chain:
 
         if not block:
             timestamp = int(datetime.combine(for_date, datetime.max.time(), tzinfo=UTC).timestamp())
+            self._raise_while_day_runs(timestamp)
             block_number = await self.get_closest_block_before_timestamp(timestamp)
             block = await self.find_closing_block(timestamp, block_number)
             if self.block_store:
@@ -1367,9 +1368,7 @@ class Chain:
 
         Raises `DayNotOverError` while the chain has no block after `timestamp`.
         """
-        if datetime.now(UTC).timestamp() <= timestamp:
-            raise DayNotOverError(self.chain, timestamp)
-
+        self._raise_while_day_runs(timestamp)
         latest_block = await self.get_latest_block_number(offset=0)
         block_number = min(block_number, latest_block)
         if await self._block_timestamp(block_number) > timestamp:
@@ -1407,6 +1406,10 @@ class Chain:
                 block_number,
             )
         return await self.get_block_info(low)
+
+    def _raise_while_day_runs(self, timestamp):
+        if datetime.now(UTC).timestamp() <= timestamp:
+            raise DayNotOverError(self.chain, timestamp)
 
     async def _block_timestamp(self, block_number):
         return (await self.get_block_info(block_number))["timestamp"]

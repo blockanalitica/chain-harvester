@@ -12,9 +12,6 @@ class ConfigError(ChainHarvesterError):
 
 
 class DayNotOverError(ChainHarvesterError, ChainException):
-    """The chain has no block after the end of the day yet, so its closing block
-    is not known. Retry once the chain has moved past the day."""
-
     def __init__(self, chain, timestamp):
         self.chain = chain
         self.timestamp = timestamp
