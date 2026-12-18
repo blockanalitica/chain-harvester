@@ -11,6 +11,13 @@ class ConfigError(ChainHarvesterError):
     pass
 
 
+class DayNotOverError(ChainHarvesterError, ChainException):
+    def __init__(self, chain, timestamp):
+        self.chain = chain
+        self.timestamp = timestamp
+        super().__init__(f"No {chain} block after {timestamp} yet: the day is not over")
+
+
 class ArchiveHeightBehindError(ChainHarvesterError):
     """The hypersync replica serving a query has indexed fewer blocks than the
     requested to_block, so the requested range cannot be fully covered."""
