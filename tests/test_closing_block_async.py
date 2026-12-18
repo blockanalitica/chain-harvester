@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from chain_harvester.exceptions import ChainException
+from chain_harvester.exceptions import ChainException, DayNotOverError
 from chain_harvester_async.blocks import BlockStore
 from chain_harvester_async.networks import (
     BaseMainnetChain,
@@ -89,6 +89,7 @@ async def test_find_closing_block_accepts_the_right_answer_with_one_extra_lookup
         CLOSING_BLOCK + 1,
         CLOSING_BLOCK + 500,
         HEAD,
+        HEAD + 13,
     ],
 )
 async def test_find_closing_block_corrects_a_wrong_answer(chain, looked_up):
@@ -97,9 +98,43 @@ async def test_find_closing_block_corrects_a_wrong_answer(chain, looked_up):
     assert block["number"] == CLOSING_BLOCK
 
 
-async def test_find_closing_block_refuses_a_day_that_is_not_over(chain):
-    with pytest.raises(ChainException, match="not over"):
-        await chain.find_closing_block(GENESIS + 2 * HEAD + 10, HEAD - 3)
+@pytest.mark.parametrize("looked_up", [HEAD - 3, HEAD, HEAD + 13])
+async def test_find_closing_block_refuses_a_day_that_is_not_over(chain, looked_up):
+    with pytest.raises(DayNotOverError, match="not over"):
+        await chain.find_closing_block(GENESIS + 2 * HEAD + 10, looked_up)
+
+    assert all(block_number <= HEAD for block_number in chain.lookups)
+
+
+async def test_day_not_over_error_names_the_chain_and_the_end_of_the_day(chain):
+    end_of_next_day = GENESIS + 2 * HEAD + 10
+
+    with pytest.raises(DayNotOverError) as raised:
+        await chain.find_closing_block(end_of_next_day, HEAD)
+
+    assert isinstance(raised.value, ChainException)
+    assert (raised.value.chain, raised.value.timestamp) == ("ethereum", end_of_next_day)
+
+
+async def test_find_closing_block_refuses_a_day_still_running_without_asking_the_chain(chain):
+    tomorrow = int(datetime.now(UTC).timestamp()) + 86_400
+
+    with pytest.raises(DayNotOverError, match="not over"):
+        await chain.find_closing_block(tomorrow, HEAD)
+
+    assert chain.lookups == []
+
+
+async def test_get_closing_block_info_saves_nothing_for_a_day_that_is_not_over(chain, monkeypatch):
+    async def lookup_ahead_of_the_node(timestamp):
+        return HEAD + 13
+
+    monkeypatch.setattr(chain, "get_closest_block_before_timestamp", lookup_ahead_of_the_node)
+
+    with pytest.raises(DayNotOverError):
+        await chain.get_closing_block_info(date(2026, 9, 26))
+
+    assert chain.block_store.saved == []
 
 
 async def test_find_closing_block_refuses_a_time_before_the_first_block(chain):

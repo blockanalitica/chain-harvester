@@ -33,7 +33,7 @@ from chain_harvester.decoders import (
     EventRawLogDecoder,
     MissingABIEventDecoderError,
 )
-from chain_harvester.exceptions import ChainException, ConfigError
+from chain_harvester.exceptions import ChainException, ConfigError, DayNotOverError
 from chain_harvester.utils.codes import get_code_name
 from chain_harvester_async.adapters import defillama, envio
 from chain_harvester_async.blocks import BlockStore, fetch_blocks
@@ -1362,7 +1362,16 @@ class Chain:
         Lookup sources (explorer getblocknobytime, defillama) answer from their
         own index, which can lag the chain: asked right after midnight they
         return their newest indexed block, minutes before the day's last one.
+        They can also be ahead of the RPC node, so a looked-up block past its
+        head is searched from the head instead.
+
+        Raises `DayNotOverError` while the chain has no block after `timestamp`.
         """
+        if datetime.now(UTC).timestamp() <= timestamp:
+            raise DayNotOverError(self.chain, timestamp)
+
+        latest_block = await self.get_latest_block_number(offset=0)
+        block_number = min(block_number, latest_block)
         if await self._block_timestamp(block_number) > timestamp:
             low, high, step = block_number - 1, block_number, 1
             while await self._block_timestamp(low) > timestamp:
@@ -1372,18 +1381,15 @@ class Chain:
                 step *= 2
                 low = max(block_number - step, 0)
         else:
-            low, high, step = block_number, block_number + 1, 1
-            latest_block = None
-            while await self._block_timestamp(high) <= timestamp:
-                low = high
-                if latest_block is None:
-                    latest_block = await self.get_latest_block_number(offset=0)
+            low, step = block_number, 1
+            while True:
                 if low >= latest_block:
-                    raise ChainException(
-                        f"No {self.chain} block after {timestamp} yet: the day is not over"
-                    )
-                step *= 2
+                    raise DayNotOverError(self.chain, timestamp)
                 high = min(block_number + step, latest_block)
+                if await self._block_timestamp(high) > timestamp:
+                    break
+                low = high
+                step *= 2
 
         while high - low > 1:
             middle = (low + high) // 2
