@@ -51,6 +51,7 @@ class Chain:
         w3=None,
         step=None,
         s3=None,
+        rpc_timeout=60,
     ):
         self.chain = chain
         self.network = network
@@ -61,6 +62,7 @@ class Chain:
         os.makedirs(self.abis_path, exist_ok=True)
 
         self._w3 = w3
+        self.rpc_timeout = rpc_timeout
 
         s3_client = None
         if s3 and s3.get("bucket_name") and s3.get("dir"):
@@ -97,7 +99,9 @@ class Chain:
             session.mount("https://", adapter)
 
             self._w3 = Web3(
-                Web3.HTTPProvider(self.rpc, request_kwargs={"timeout": 60}, session=session)
+                Web3.HTTPProvider(
+                    self.rpc, request_kwargs={"timeout": self.rpc_timeout}, session=session
+                )
             )
             self._w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
         return self._w3
@@ -572,7 +576,7 @@ class Chain:
 
     def batch_eth_calls(self, data):
         headers = {"content-type": "application/json"}
-        response = requests.post(self.rpc, json=data, headers=headers, timeout=60)
+        response = requests.post(self.rpc, json=data, headers=headers, timeout=self.rpc_timeout)
         response.raise_for_status()
         return response.json()
 
