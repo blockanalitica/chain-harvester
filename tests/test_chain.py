@@ -356,3 +356,25 @@ def test__register_abi__evicts_cached_contract(tmp_path):
     chain.register_abi(contract_address, [])
 
     assert Web3.to_checksum_address(contract_address) not in chain._contracts
+
+
+def test_rpc_timeout_defaults_to_60_seconds():
+    chain = EthereumMainnetChain(rpc="http://localhost:8545", etherscan_api_key="1234")
+    assert chain.w3.provider._request_kwargs["timeout"] == 60
+
+
+def test_rpc_timeout_applies_to_web3_provider():
+    chain = EthereumMainnetChain(
+        rpc="http://localhost:8545", etherscan_api_key="1234", rpc_timeout=15
+    )
+    assert chain.w3.provider._request_kwargs["timeout"] == 15
+
+
+def test_rpc_timeout_applies_to_batch_eth_calls():
+    chain = EthereumMainnetChain(
+        rpc="http://localhost:8545", etherscan_api_key="1234", rpc_timeout=15
+    )
+    with patch("chain_harvester.chain.requests.post") as post:
+        post.return_value.json.return_value = []
+        chain.batch_eth_calls([])
+    assert post.call_args.kwargs["timeout"] == 15
