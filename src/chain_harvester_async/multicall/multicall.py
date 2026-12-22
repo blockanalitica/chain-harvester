@@ -100,10 +100,11 @@ class Multicall:
         try:
             args = self.get_args(calls)
             if self.require_success is True:
-                self.block_identifier, outputs = await self.aggregate.coroutine(args)
+                # The returned block number is not reusable: Arbitrum reports the L1 height.
+                _, outputs = await self.aggregate.coroutine(args)
                 outputs = ((None, output) for output in outputs)
             else:
-                self.block_identifier, _, outputs = await self.aggregate.coroutine(args)
+                _, _, outputs = await self.aggregate.coroutine(args)
 
             outputs = [
                 Call.decode_output(output, call.signature, call.returns, success)
