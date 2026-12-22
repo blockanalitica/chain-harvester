@@ -11,7 +11,6 @@ from hypersync import (
     Query,
 )
 
-from chain_harvester.decoders import MissingABIEventDecoderError
 from chain_harvester.exceptions import ArchiveHeightBehindError
 from chain_harvester_async.blocks import BlockStore
 
@@ -19,7 +18,6 @@ log = logging.getLogger(__name__)
 
 
 async def _decode_envio_log(chain, log_entry, mixed, anonymous):
-    contract = await chain.get_contract(log_entry.address.lower())
     log_data = {
         "logIndex": log_entry.log_index,
         "transactionIndex": log_entry.transaction_index,
@@ -30,21 +28,7 @@ async def _decode_envio_log(chain, log_entry, mixed, anonymous):
         "data": HexBytes(log_entry.data),
         "topics": [HexBytes(t) for t in log_entry.topics if t],
     }
-    try:
-        data = chain._decode_raw_log(contract, log_data, mixed, anonymous)
-    except MissingABIEventDecoderError:
-        log.warning(
-            "Contract ABI (%s) is missing an event definition. Fetching a new ABI on block %s",
-            log_data["address"].lower(),
-            log_data["blockNumber"],
-        )
-        contract = await chain.get_contract(
-            log_data["address"].lower(),
-            refetch_on_block=log_data["blockNumber"],
-        )
-        data = chain._decode_raw_log(contract, log_data, mixed, anonymous)
-
-    return data
+    return await chain._decode_log(log_data, mixed, anonymous)
 
 
 async def fetch_enriched_events(
@@ -120,6 +104,8 @@ async def fetch_enriched_events(
 
         for log_entry in res.data.logs:
             event = await _decode_envio_log(chain, log_entry, mixed, anonymous)
+            if event is None:
+                continue
             block = blocks[log_entry.block_number]
             event["blockTimestamp"] = block["timestamp"]
             event["blockDateTime"] = block["datetime"]

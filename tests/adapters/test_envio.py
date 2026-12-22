@@ -64,8 +64,7 @@ async def test_yields_events_when_archive_covers_range():
     chain = make_chain(
         [make_response(next_block=989, archive_height=1000, blocks=[block], logs=[log_entry])]
     )
-    chain.get_contract = AsyncMock(return_value=MagicMock())
-    chain._decode_raw_log = MagicMock(return_value={"event": "Staked"})
+    chain._decode_log = AsyncMock(return_value={"event": "Staked"})
 
     events = [event async for event in fetch_enriched_events(chain, ["0xabc"], 950, 988)]
 
