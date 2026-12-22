@@ -60,7 +60,7 @@ async def get_price_for_timestamp(address, timestamp, network="ethereum"):
         Decimal: Token price at timestamp, returns 0 if price not found
     """
     prices = await get_tokens_price_for_timestamp([address], timestamp, network)
-    if price := prices.get(address):
+    if price := prices.get(address.lower()):
         return Decimal(str(price))
     return Decimal("0")
 

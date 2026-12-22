@@ -32,7 +32,7 @@ class Call:
         self.chain_id = chain_id
 
         self.gas_limit = gas_limit
-        self.origin = Web3.to_checksum_address(target) if origin else None
+        self.origin = Web3.to_checksum_address(origin) if origin else None
 
         if isinstance(function, list):
             self.function = function[0]
