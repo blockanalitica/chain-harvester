@@ -260,6 +260,26 @@ async def test_a_beacon_without_an_implementation_falls_back_to_the_proxy(
     assert await chain.get_implementation_address(PROXY, 123) == expected
 
 
+METAPROXY_PREFIX = "363d3d373d3d3d3d60368038038091363936013d73"
+METAPROXY_SUFFIX = "5af43d3d93803e603457fd5bf3"
+
+
+@pytest.mark.parametrize("metadata", ["", "00000000" + "dd" * 60])
+async def test_metaproxy_resolves_to_the_address_in_its_bytecode(monkeypatch, chain, metadata):
+    code = bytes.fromhex(METAPROXY_PREFIX + IMPLEMENTATION[2:] + METAPROXY_SUFFIX + metadata)
+    serve_storage(monkeypatch, chain, {}, code=code)
+
+    assert await chain.get_implementation_address(PROXY) == IMPLEMENTATION
+
+
+async def test_code_that_only_starts_like_a_metaproxy_is_not_one(monkeypatch, chain):
+    code = bytes.fromhex(METAPROXY_PREFIX + IMPLEMENTATION[2:] + "00" * 13)
+    serve_storage(monkeypatch, chain, {}, code=code)
+    monkeypatch.setattr(chain, "multicall", AsyncMock(return_value={"address": None}))
+
+    assert await chain.get_implementation_address(PROXY) == NULL_ADDRESS
+
+
 async def test_one_s3_session_serves_every_abi_of_a_chain(monkeypatch, tmp_path):
     sessions = []
 
