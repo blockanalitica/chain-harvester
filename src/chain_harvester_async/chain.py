@@ -10,6 +10,7 @@ import aiofiles
 import aiofiles.os
 import aiohttp
 import eth_abi
+from aiobotocore.session import get_session
 from aiofiles import ospath
 from aiohttp import ClientSession, TCPConnector
 from botocore.exceptions import ClientError
@@ -46,6 +47,20 @@ from chain_harvester_async.utils.tools import chunk_by_key
 from chain_harvester_async.w3_provider import CustomAsyncHTTPProvider
 
 log = logging.getLogger(__name__)
+
+# Upgraded(address) and BeaconUpgraded(address). Proxies emit them, so the ABI of the logic
+# contract often lacks them.
+PROXY_UPGRADE_TOPICS = frozenset(
+    {
+        HexBytes("0xbc7cd75a20ee27fd9adebab32041f755214dbc6bffa90cc0225b39da2e5c2d3b"),
+        HexBytes("0x1cf3b03a6cf19fa2baba4df148e9dcabedea7f8a5c07840e207e5c089be95d3e"),
+    }
+)
+
+
+def _is_proxy_upgrade(raw_log):
+    return not PROXY_UPGRADE_TOPICS.isdisjoint(raw_log["topics"])
+
 
 # Disable chain id validation on eth_call method as we're always just fetching data
 # and under current assumption we never run any important queries that modify
@@ -114,6 +129,7 @@ class Chain:
                 "region": s3.get("region", "eu-west-1"),
                 "chain": chain,
                 "network": network,
+                "session": get_session(),
             }
 
         step_env = f"{self.chain.upper()}_{self.network.upper()}_STEP"
@@ -121,6 +137,7 @@ class Chain:
 
         self._abis = {}
         self._contracts = {}
+        self._historical_contracts = defaultdict(list)
 
     @property
     def w3(self):
@@ -246,17 +263,15 @@ class Chain:
     async def load_abi(self, contract_address, refetch_on_block=None, **kwargs):
         contract_address = contract_address.lower()
 
-        # if refetch_on_block is set, we should skip storing the ABI to file as it's
-        # usually only used when backpopulating stuff and storing it to the file will
-        # replace the current abi with an old one
+        # if refetch_on_block is set, we should skip storing the ABI as it's usually only
+        # used when backpopulating stuff and storing it will replace the current abi with
+        # an old one
         if refetch_on_block:
             log.info(
-                "Fetching new ABI on block %s without storing it to file",
+                "Fetching new ABI on block %s without storing it",
                 refetch_on_block,
             )
-            abi = await self._fetch_abi_from_web(contract_address, refetch_on_block)
-            self._abis[contract_address] = abi
-            return abi
+            return await self._fetch_abi_from_web(contract_address, refetch_on_block)
 
         if contract_address in self._abis:
             return self._abis[contract_address]
@@ -289,7 +304,19 @@ class Chain:
         if address != NULL_ADDRESS:
             return address
 
-        # 2. Pre-EIP-1967 OpenZeppelin "Zeppelinos" slot.
+        # 2. EIP-1967 beacon slot. The proxy asks the beacon in the slot for its logic
+        # contract, and has no `implementation()` of its own.
+        # Verified working for:
+        #   - Euler vault ethereum 0xb3b36220fa7d12f7055dab5c9fd18e860e9a6bf8
+        beacon_slot = "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50"
+        beacon = await self.get_storage_at(contract_address, int(beacon_slot, 16), block_identifier)
+        beacon_address = Web3.to_checksum_address(beacon[-40:])
+        if beacon_address != NULL_ADDRESS:
+            address = await self._call_implementation(beacon_address, block_identifier)
+            if address:
+                return address
+
+        # 3. Pre-EIP-1967 OpenZeppelin "Zeppelinos" slot.
         # Verified working for:
         #   - USDC  ethereum 0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48 (Circle FiatTokenProxy)
         #   - PYUSD ethereum 0x6c3ea9036406852006290770bedfcaba0e23a0e8 (Paxos proxy)
@@ -342,52 +369,44 @@ class Chain:
                 if len(push32_payload) == 32:
                     beacon_address = Web3.to_checksum_address(push32_payload[12:32])
                     if beacon_address != NULL_ADDRESS:
-                        try:
-                            data = await self.multicall(
-                                [
-                                    (
-                                        beacon_address,
-                                        "implementation()(address)",
-                                        ["address", None],
-                                    ),
-                                ],
-                                block_identifier=block_identifier,
-                            )
-                            if data["address"]:
-                                return Web3.to_checksum_address(data["address"])
-                        except ContractLogicError:
-                            pass
+                        address = await self._call_implementation(beacon_address, block_identifier)
+                        if address:
+                            return address
 
         # 7. Generic `implementation()` fallback. Catches any proxy that
         # exposes a public `implementation()` function but doesn't fit the
         # storage-slot or bytecode patterns above (e.g. standard OZ
         # BeaconProxy, EIP-897 DelegateProxy, custom proxies). Mirrors the
+        address = await self._call_implementation(contract_address, block_identifier)
+        return address or NULL_ADDRESS
+
+    async def _call_implementation(self, address, block_identifier):
         try:
             data = await self.multicall(
-                [
-                    (contract_address, "implementation()(address)", ["address", None]),
-                ],
+                [(address, "implementation()(address)", ["address", None])],
                 block_identifier=block_identifier,
             )
-            if data["address"]:
-                return Web3.to_checksum_address(data["address"])
         except ContractLogicError:
-            pass
-
-        return NULL_ADDRESS
+            return None
+        if not data["address"] or data["address"] == NULL_ADDRESS:
+            return None
+        return Web3.to_checksum_address(data["address"])
 
     async def get_contract(self, contract_address, refetch_on_block=None):
         # This function can be called many, many times, so we cache already instantiated
         # contracts
         contract_address = Web3.to_checksum_address(contract_address)
 
-        if refetch_on_block or contract_address not in self._contracts:
+        if refetch_on_block:
             abi = await self.load_abi(contract_address, refetch_on_block=refetch_on_block)
-            contract = self.eth.contract(
+            return self.eth.contract(address=contract_address, abi=abi)
+
+        if contract_address not in self._contracts:
+            abi = await self.load_abi(contract_address)
+            self._contracts[contract_address] = self.eth.contract(
                 address=contract_address,
                 abi=abi,
             )
-            self._contracts[contract_address] = contract
         return self._contracts[contract_address]
 
     async def call_contract_function(self, contract_address, function_name, *args, **kwargs):
@@ -463,6 +482,32 @@ class Chain:
 
         return decoder.decode_log(raw_log, mixed, anonymous)
 
+    async def _decode_log(self, raw_log, mixed, anonymous):
+        address = raw_log["address"].lower()
+        contracts = [
+            await self.get_contract(address),
+            *reversed(self._historical_contracts[address]),
+        ]
+        for contract in contracts:
+            try:
+                return self._decode_raw_log(contract, raw_log, mixed, anonymous)
+            except MissingABIEventDecoderError:
+                continue
+
+        if _is_proxy_upgrade(raw_log):
+            log.warning("Skipping upgrade event on proxy contract %s", address)
+            return None
+
+        log.warning(
+            "Contract ABI (%s) is missing an event definition. Fetching a new ABI on block %s",
+            address,
+            raw_log["blockNumber"],
+        )
+        contract = await self.get_contract(address, refetch_on_block=raw_log["blockNumber"])
+        data = self._decode_raw_log(contract, raw_log, mixed, anonymous)
+        self._historical_contracts[address].append(contract)
+        return data
+
     def _generate_fetch_events_func(
         self,
         contracts,
@@ -483,43 +528,11 @@ class Chain:
 
             raw_logs = await self.eth.get_logs(filters)
             for raw_log in raw_logs:
-                if (
-                    HexBytes("0xbc7cd75a20ee27fd9adebab32041f755214dbc6bffa90cc0225b39da2e5c2d3b")
-                    in raw_log["topics"]
-                ):
-                    log.warning(
-                        "Skipping Upgraded event on proxy contract %s",
-                        raw_log["address"],
-                    )
+                if _is_proxy_upgrade(raw_log):
+                    log.warning("Skipping upgrade event on proxy contract %s", raw_log["address"])
                     continue
 
-                if (
-                    HexBytes("0x1cf3b03a6cf19fa2baba4df148e9dcabedea7f8a5c07840e207e5c089be95d3e")
-                    in raw_log["topics"]
-                ):
-                    log.warning(
-                        "Skipping BeaconUpgraded event on proxy contract %s",
-                        raw_log["address"],
-                    )
-                    continue
-
-                contract = await self.get_contract(raw_log["address"].lower())
-                try:
-                    data = self._decode_raw_log(contract, raw_log, mixed, anonymous)
-                except MissingABIEventDecoderError:
-                    log.warning(
-                        "Contract ABI (%s) is missing an event definition. Fetching a "
-                        "new ABI on block %s",
-                        raw_log["address"].lower(),
-                        raw_log["blockNumber"],
-                    )
-                    contract = await self.get_contract(
-                        raw_log["address"].lower(),
-                        refetch_on_block=raw_log["blockNumber"],
-                    )
-                    data = self._decode_raw_log(contract, raw_log, mixed, anonymous)
-
-                yield data
+                yield await self._decode_log(raw_log, mixed, anonymous)
 
         return fetch_events_for_contracts_topics
 
@@ -1138,42 +1151,11 @@ class Chain:
     ):
         raw_logs = self._fetch_logs_from_rpc(contract_addresses, from_block, to_block, topics)
         async for raw_log in raw_logs:
-            if (
-                HexBytes("0xbc7cd75a20ee27fd9adebab32041f755214dbc6bffa90cc0225b39da2e5c2d3b")
-                in raw_log["topics"]
-            ):
-                log.warning(
-                    "Skipping Upgraded event on proxy contract %s",
-                    raw_log["address"],
-                )
+            if _is_proxy_upgrade(raw_log):
+                log.warning("Skipping upgrade event on proxy contract %s", raw_log["address"])
                 continue
 
-            if (
-                HexBytes("0x1cf3b03a6cf19fa2baba4df148e9dcabedea7f8a5c07840e207e5c089be95d3e")
-                in raw_log["topics"]
-            ):
-                log.warning(
-                    "Skipping BeaconUpgraded event on proxy contract %s",
-                    raw_log["address"],
-                )
-                continue
-
-            contract = await self.get_contract(raw_log["address"].lower())
-            try:
-                data = self._decode_raw_log(contract, raw_log, mixed, anonymous)
-            except MissingABIEventDecoderError:
-                log.warning(
-                    "Contract ABI (%s) is missing an event definition. Fetching a "
-                    "new ABI on block %s",
-                    raw_log["address"].lower(),
-                    raw_log["blockNumber"],
-                )
-                contract = await self.get_contract(
-                    raw_log["address"].lower(),
-                    refetch_on_block=raw_log["blockNumber"],
-                )
-                data = self._decode_raw_log(contract, raw_log, mixed, anonymous)
-            yield data
+            yield await self._decode_log(raw_log, mixed, anonymous)
 
     async def _fetch_enriched_events_from_rpc(
         self,
