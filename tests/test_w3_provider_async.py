@@ -35,9 +35,9 @@ async def test_error_status_with_json_body_passes_through():
     # Some RPCs return the JSON-RPC error payload with a non-200 status; web3 must
     # receive it so the caller sees the RPC's own error message.
     body = json.dumps(
-        {"jsonrpc": "2.0", "id": 1, "error": {"code": -32005, "message": "rate limited"}}
+        {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "header not found"}}
     ).encode()
-    assert await _post(_response(429, body)) == body
+    assert await _post(_response(500, body)) == body
 
 
 async def test_error_status_with_empty_body_raises():
@@ -103,6 +103,31 @@ async def test_unavailable_node_gives_up_after_about_a_minute(sleeps):
     assert exc_info.value.status == 503
     assert _posts(provider) == 7
     assert sum(sleeps) == 63
+
+
+COMPUTE_LIMIT = json.dumps(
+    {"jsonrpc": "2.0", "id": 0, "error": {"code": 429, "message": "compute units exceeded"}}
+).encode()
+
+
+async def test_rate_limit_with_json_body_is_retried(sleeps):
+    provider = _provider(
+        _response(429, COMPUTE_LIMIT, reason="Too Many Requests"),
+        _response(429, COMPUTE_LIMIT, reason="Too Many Requests"),
+        _response(200, RESULT),
+    )
+    response = await provider.make_request("eth_call", [{}, "latest"])
+    assert response["result"] == "0x1"
+    assert sleeps == [1, 2]
+
+
+async def test_rate_limit_that_never_lifts_raises_with_the_rpc_message(sleeps):
+    provider = _provider(*[_response(429, COMPUTE_LIMIT, reason="Too Many Requests")] * 7)
+    with pytest.raises(ClientResponseError) as exc_info:
+        await provider.make_request("eth_getLogs", [{}])
+    assert exc_info.value.status == 429
+    assert "compute units exceeded" in exc_info.value.message
+    assert _posts(provider) == 7
 
 
 async def test_client_error_status_is_not_retried(sleeps):

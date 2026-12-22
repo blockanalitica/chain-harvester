@@ -1,9 +1,11 @@
+import asyncio
 import logging
 from datetime import UTC, datetime
 
 from hexbytes import HexBytes
 
 from chain_harvester_async.utils.http import retry_post_json
+from chain_harvester_async.w3_provider import UNAVAILABLE_RETRY_DELAYS
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +28,26 @@ async def fetch_blocks_from_rpc(rpc, block_numbers):
     if len(block_numbers) > 1000:
         raise ValueError("Cannot fetch more than 1000 blocks at a time from RPC")
 
+    blocks, throttled = await _request_blocks(rpc, block_numbers)
+    for delay in UNAVAILABLE_RETRY_DELAYS:
+        if not throttled:
+            break
+        log.info("RPC throttled %s blocks; retrying in %ss", len(throttled), delay)
+        await asyncio.sleep(delay)
+        retried, throttled = await _request_blocks(rpc, throttled)
+        blocks.update(retried)
+
+    missing_blocks = block_numbers - set(blocks.keys())
+    if missing_blocks:
+        log.warning("Couldn't fetch blocks %s from RPC", missing_blocks)
+
+    return blocks
+
+
+async def _request_blocks(rpc, block_numbers):
+    """The RPC can throttle single items of a batch it otherwise answers with 200."""
     blocks = {}
+    throttled = set()
 
     payload = []
     for block_number in block_numbers:
@@ -45,6 +66,9 @@ async def fetch_blocks_from_rpc(rpc, block_numbers):
     response = await retry_post_json(rpc, json=payload, headers=headers)
     for resp in response:
         if "error" in resp:
+            if resp["error"].get("code") == 429:
+                throttled.add(resp["id"])
+                continue
             log.error(
                 "Error response from RPC when fetching block: %s",
                 resp["id"],
@@ -79,11 +103,7 @@ async def fetch_blocks_from_rpc(rpc, block_numbers):
             "datetime": datetime.fromtimestamp(timestamp, tz=UTC),
         }
 
-    missing_blocks = block_numbers - set(blocks.keys())
-    if missing_blocks:
-        log.warning("Couldn't fetch blocks %s from RPC", missing_blocks)
-
-    return blocks
+    return blocks, throttled
 
 
 async def fetch_blocks(chain, block_numbers):

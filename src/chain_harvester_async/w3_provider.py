@@ -13,14 +13,15 @@ from web3.providers.rpc.utils import (
 
 log = logging.getLogger(__name__)
 
-# A node, or the proxy in front of it, answers these with no JSON-RPC body while it is
-# briefly down or rate limiting. Alchemy's 503 outages last up to about a minute.
+# A node, or the proxy in front of it, answers these while it is briefly down or rate
+# limiting. Alchemy's 503 outages last up to about a minute.
 UNAVAILABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 UNAVAILABLE_RETRY_DELAYS = (1, 2, 4, 8, 16, 32)
 
 
 class NodeUnavailableError(ClientResponseError):
-    """The RPC answered an `UNAVAILABLE_STATUSES` status without a JSON-RPC body."""
+    """The RPC answered 429, or another `UNAVAILABLE_STATUSES` status without a JSON-RPC
+    body."""
 
 
 def _is_json(body):
@@ -39,13 +40,15 @@ class CustomHTTPSessionManager(HTTPSessionManager):
         # RPC's actual error. An error status WITHOUT a JSON body (a bare 429/5xx
         # from a rate limiter or proxy) is different: passed through, it surfaces as
         # JSONDecodeError('') in the decoder, so raise it as the ClientResponseError
-        # it really is. `raise_for_status=False` per request: the session web3 builds
-        # itself when none is cached raises on every error status before we see it.
+        # it really is. A 429 raises whatever its body, because Alchemy sends its
+        # compute-unit limit as JSON. `raise_for_status=False` per request: the session
+        # web3 builds itself when none is cached raises on every error status before we
+        # see it.
         response = await self.async_get_response_from_post_request(
             endpoint_uri, data=data, raise_for_status=False, **kwargs
         )
         body = await response.read()
-        if response.status >= 400 and not _is_json(body):
+        if response.status == 429 or (response.status >= 400 and not _is_json(body)):
             snippet = body[:200].decode(errors="replace")
             error = (
                 NodeUnavailableError

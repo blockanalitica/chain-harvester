@@ -52,6 +52,24 @@ log = logging.getLogger(__name__)
 # the chain
 validation.METHODS_TO_VALIDATE = set(validation.METHODS_TO_VALIDATE) - {RPC.eth_call}
 
+# `eth_getLogs` errors that a smaller block range can fix: a block range limit, or too many
+# results. Nodes also use -32000 for other failures, where a smaller range does no harm.
+LOG_RANGE_ERROR_CODES = frozenset({-32600, -32602, -32005, -32000})
+LOG_STEP_GROWTH_WINDOWS = 4
+
+
+def _smaller_log_step(failed_step, code, message):
+    if code == -32600 and "free tier plan" in message.lower():
+        return min(failed_step, 10)
+    # Alchemy suggests a range that works, "[0x.., 0x..]". On log-dense chains it can equal
+    # the failed one, so it only counts when it shrinks the range.
+    suggested = re.search(r"\[(0x[0-9a-fA-F]+), *(0x[0-9a-fA-F]+)\]", message)
+    if suggested:
+        blocks = max(int(suggested[2], 16) - int(suggested[1], 16), 1)
+        if blocks < failed_step:
+            return blocks
+    return max(failed_step // 2, 1)
+
 
 class Chain:
     latest_block_offset = 5
@@ -1036,7 +1054,6 @@ class Chain:
             yield raw_log
 
     async def _fetch_logs_from_rpc(self, contract_addresses, from_block, to_block, topics=None):
-        # Retries per different error code
         max_retries = {
             -32600: 2,
             -32602: 10,  # increase retries as retries in this case mean lowering the step size
@@ -1052,19 +1069,10 @@ class Chain:
             filters["topics"] = topics
 
         retries = defaultdict(int)
-        # Hypersync paginates arbitrarily large ranges natively; chunking it into
-        # self.step-sized windows makes it far slower than the RPC it replaces.
-        # So only bound the initial request for plain-RPC chains (e.g. Alchemy wants
-        # a max step, see ROBINHOOD_RPC_STEP); hypersync always asks for the full range.
-        # Inclusive block count: from_block == to_block is a 1-block range. The old
-        # `to_block - from_block` yielded step 0 there, making end_block an inverted
-        # range and `from_block += step` a no-op — an infinite loop on RPCs that
-        # answer an inverted range with an empty result instead of an error.
         full_range = to_block - from_block + 1
-        if self.use_hypersync or not self.step:
-            step = full_range
-        else:
-            step = min(self.step, full_range)
+        max_step = min(self.step, full_range) if self.step else full_range
+        step = max_step
+        served_at_step = 0
 
         while True:
             end_block = min(from_block + step - 1, to_block)
@@ -1087,29 +1095,12 @@ class Chain:
                     raise
                 retries[code] += 1
 
-                if code == -32600 and "free tier plan" in msg.lower():
-                    step = 10
-                elif code == -32600:
-                    try:
-                        hex_values = re.findall(r"0x[0-9a-fA-F]+", msg)
-                        # A suggested [a, b] range is b - a + 1 blocks; also floors a
-                        # single-block suggestion at 1 instead of a stalling step 0.
-                        step = max(int(hex_values[1], 16) - int(hex_values[0], 16), 1)
-                    except Exception:
-                        log.warning("Couldn't extract step size from msg: %s", msg)
-                        step = max(step // 2, 10)
-
-                if code == -32602 and "log response size exceeded" in msg.lower():
-                    try:
-                        hex_values = re.findall(r"0x[0-9a-fA-F]+", msg)
-                        suggested = max(int(hex_values[1], 16) - int(hex_values[0], 16), 1)
-                    except Exception:
-                        log.warning("Couldn't extract step size from msg: %s", msg)
-                        suggested = step
-                    # The suggested range is block-count based; on log-dense chains it can
-                    # equal the current step (too many logs, not too many blocks), which would
-                    # loop forever. Always make progress by halving if it doesn't shrink.
-                    step = suggested if suggested < step else max(step // 2, 10)
+                if code in LOG_RANGE_ERROR_CODES:
+                    step = _smaller_log_step(end_block - from_block + 1, code, msg)
+                    served_at_step = 0
+                if code == -32600:
+                    # The node's own block range limit: a larger step fails every time.
+                    max_step = step
 
                 log.info("Retrying `get_logs` with step: %s", step)
                 continue
@@ -1126,6 +1117,12 @@ class Chain:
             # retry branches did to `step` (unlike `from_block += step`, which
             # stalls forever if step ever reaches 0).
             from_block = end_block + 1
+
+            retries.clear()
+            served_at_step += 1
+            if served_at_step == LOG_STEP_GROWTH_WINDOWS:
+                step = min(step * 2, max_step)
+                served_at_step = 0
 
     async def _fetch_events_from_rpc(
         self,
@@ -1191,6 +1188,11 @@ class Chain:
         async for chunk in chunks:
             block_numbers = {e["blockNumber"] for e in chunk}
             blocks = await fetch_blocks(self, block_numbers)
+            missing_blocks = block_numbers - set(blocks)
+            if missing_blocks:
+                raise ChainException(
+                    f"Couldn't fetch {self.chain} blocks {sorted(missing_blocks)} of events"
+                )
 
             for event in chunk:
                 block = blocks[event["blockNumber"]]
