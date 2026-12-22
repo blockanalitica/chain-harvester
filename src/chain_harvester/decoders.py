@@ -1,11 +1,17 @@
 # ruff: noqa: N806
 import binascii
+import re
 from collections.abc import Mapping
+from functools import lru_cache
 
 from Crypto.Hash import keccak
-from eth_utils import event_abi_to_log_topic, to_int
+from eth_utils import event_abi_to_log_topic, to_checksum_address, to_int
 from web3 import Web3
 from web3._utils.events import get_event_data
+
+FLAT_TYPE = re.compile(r"address|bool|string|bytes([1-9]\d*)?|u?int[1-9]\d*")
+# Topics hold the hash of these, not the value.
+HASHED_TOPIC_TYPES = ("string", "bytes")
 
 
 class MissingABIEventDecoderError(KeyError):
@@ -68,6 +74,65 @@ class EventRawLogDecoder:
         return data
 
 
+_checksum_address = lru_cache(maxsize=2**14)(to_checksum_address)
+
+
+class FlatEventDecoder:
+    """Decodes one event like web3's `get_event_data`, which works the ABI out again for every
+    log."""
+
+    def __init__(self, event_abi, codec):
+        self._codec = codec
+        self._event_name = event_abi["name"]
+        inputs = event_abi["inputs"]
+        self._topics = [(i["name"], i["type"]) for i in inputs if i["indexed"]]
+        self._data = [(i["name"], i["type"]) for i in inputs if not i["indexed"]]
+        self._data_types = [abi_type for _, abi_type in self._data]
+
+    @staticmethod
+    def supports(event_abi):
+        inputs = event_abi["inputs"]
+        names = {i.get("name") for i in inputs}
+        return (
+            event_abi["anonymous"] is False
+            and len(names) == len(inputs)
+            and all(names)
+            and all(
+                FLAT_TYPE.fullmatch(i["type"])
+                and isinstance(i.get("indexed"), bool)
+                and not (i["indexed"] and i["type"] in HASHED_TOPIC_TYPES)
+                for i in inputs
+            )
+        )
+
+    def matches(self, log_entry):
+        topics = log_entry["topics"]
+        return len(topics) == len(self._topics) + 1 and len(topics[0]) == 32
+
+    def decode_log(self, log_entry):
+        data = self._codec.decode(self._data_types, log_entry["data"])
+        topics = [
+            self._codec.decode([abi_type], topic)[0]
+            for (_, abi_type), topic in zip(self._topics, log_entry["topics"][1:], strict=True)
+        ]
+        args = {
+            name: _checksum_address(value) if abi_type == "address" else value
+            for (name, abi_type), value in zip(
+                self._topics + self._data, [*topics, *data], strict=True
+            )
+        }
+        return {
+            "args": args,
+            "event": self._event_name,
+            "logIndex": log_entry["logIndex"],
+            "transactionIndex": log_entry["transactionIndex"],
+            "transactionHash": log_entry["transactionHash"],
+            "address": log_entry["address"],
+            "blockHash": log_entry["blockHash"],
+            "blockNumber": log_entry["blockNumber"],
+        }
+
+
 class EventLogDecoder:
     def __init__(self, contract):
         self._contract = contract
@@ -77,6 +142,16 @@ class EventLogDecoder:
             {"anonymous": False, **abi} for abi in self._contract.abi if abi["type"] == "event"
         ]
         self._signed_abis = {event_abi_to_log_topic(abi): abi for abi in event_abis}
+        self._flat_decoders = {}
+
+    def _flat_decoder(self, selector, event_abi):
+        if selector not in self._flat_decoders:
+            self._flat_decoders[selector] = (
+                FlatEventDecoder(event_abi, self._contract.w3.codec)
+                if FlatEventDecoder.supports(event_abi)
+                else None
+            )
+        return self._flat_decoders[selector]
 
     def decode_log(self, log_entry):
         data = b"".join(log_entry["topics"] + [log_entry["data"]])
@@ -87,8 +162,11 @@ class EventLogDecoder:
         except KeyError as e:
             raise MissingABIEventDecoderError from e
 
-        event = get_event_data(self._contract.w3.codec, func_abi, log_entry)
-        event = dict(event)
+        flat_decoder = self._flat_decoder(selector, func_abi)
+        if flat_decoder and flat_decoder.matches(log_entry):
+            event = flat_decoder.decode_log(log_entry)
+        else:
+            event = dict(get_event_data(self._contract.w3.codec, func_abi, log_entry))
         args = dict(event["args"])
         event["args"] = _to_serializable(args)
         return event
