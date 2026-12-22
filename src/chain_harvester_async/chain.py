@@ -12,7 +12,7 @@ import aiohttp
 import eth_abi
 from aiobotocore.session import get_session
 from aiofiles import ospath
-from aiohttp import ClientSession, TCPConnector
+from aiohttp import ClientSession
 from botocore.exceptions import ClientError
 from environs import env
 from eth_abi.exceptions import InvalidPointer
@@ -192,10 +192,7 @@ class Chain:
             )
         )
         self._w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
-        session = ClientSession(
-            raise_for_status=False,
-            connector=TCPConnector(force_close=True, enable_cleanup_closed=True),
-        )
+        session = ClientSession(raise_for_status=False)
         await self._w3.provider.cache_async_session(session)
 
     async def get_abi_from_source(self, contract_address):
