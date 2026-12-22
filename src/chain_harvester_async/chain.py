@@ -103,8 +103,10 @@ class Chain:
         block_store=None,
         hypersync_api_key=None,
         use_hypersync=False,
+        bytes32_as_hex=False,
     ):
         self._w3 = None
+        self.bytes32_as_hex = bytes32_as_hex
 
         self.chain = chain
         self.network = network
@@ -501,7 +503,7 @@ class Chain:
         if hasattr(contract, "_ch_decoder"):
             decoder = contract._ch_decoder
         else:
-            decoder = EventRawLogDecoder(contract)
+            decoder = EventRawLogDecoder(contract, self.bytes32_as_hex)
             contract._ch_decoder = decoder
 
         return decoder.decode_log(raw_log, mixed, anonymous)
@@ -651,9 +653,9 @@ class Chain:
                     log.warning("Contract not verified for %s", {raw_log["address"]})
                     continue
                 if anonymous:
-                    decoder = AnonymousEventLogDecoder(contract)
+                    decoder = AnonymousEventLogDecoder(contract, self.bytes32_as_hex)
                 else:
-                    decoder = EventLogDecoder(contract)
+                    decoder = EventLogDecoder(contract, self.bytes32_as_hex)
                 yield decoder.decode_log(raw_log)
 
         async for event in self._yield_all_events(

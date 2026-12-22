@@ -5,6 +5,8 @@ from collections.abc import Mapping
 from functools import lru_cache
 
 from Crypto.Hash import keccak
+from eth_abi.codec import ABICodec
+from eth_abi.decoding import StringDecoder
 from eth_utils import event_abi_to_log_topic, to_checksum_address, to_int
 from web3 import Web3
 from web3._utils.events import get_event_data
@@ -18,14 +20,19 @@ class MissingABIEventDecoderError(KeyError):
     pass
 
 
-def _to_serializable(val):
+def _to_serializable(val, bytes32_as_hex=False):
     """
     Recursively convert values that are instances of `bytes` or `Mapping`
     (including `AttributeDict`) to JSON serializable formats (hex strings or standard
     dictionaries).
+
+    32 bytes that are valid UTF-8 become lowercased text, which suits names such as a Maker ilk
+    but loses an id or a hash. With `bytes32_as_hex` they are always hex.
     """
     if isinstance(val, bytes):
         hex_val = val.hex()
+        if bytes32_as_hex:
+            return hex_val
         try:
             if len(hex_val) == 64:
                 return bytes.fromhex(hex_val).decode("utf-8").rstrip("\x00").lower()
@@ -35,16 +42,27 @@ def _to_serializable(val):
             return hex_val
 
     elif isinstance(val, Mapping):  # Includes AttributeDict and dict types
-        return {k: _to_serializable(v) for k, v in val.items()}
+        return {k: _to_serializable(v, bytes32_as_hex) for k, v in val.items()}
     elif isinstance(val, list):  # For lists, apply conversion to each item
-        return [_to_serializable(item) for item in val]
+        return [_to_serializable(item, bytes32_as_hex) for item in val]
     else:
         return val
 
 
+@lru_cache(maxsize=16)
+def _lenient_codec(codec):
+    """`codec` with invalid UTF-8 in a string replaced by U+FFFD: anyone can emit such a string,
+    and web3's strict decoder raises on it."""
+    registry = codec._registry.copy()
+    registry.unregister_decoder("string")
+    registry.register_decoder("string", StringDecoder(handle_string_errors="replace"))
+    return ABICodec(registry)
+
+
 class EventRawLogDecoder:
-    def __init__(self, contract):
+    def __init__(self, contract, bytes32_as_hex=False):
         self._contract = contract
+        self._bytes32_as_hex = bytes32_as_hex
         self._decoders = {}
 
     def _get_decoder(self, anonymous):
@@ -53,9 +71,9 @@ class EventRawLogDecoder:
             return decoder
 
         if anonymous:
-            decoder = AnonymousEventLogDecoder(self._contract)
+            decoder = AnonymousEventLogDecoder(self._contract, self._bytes32_as_hex)
         else:
-            decoder = EventLogDecoder(self._contract)
+            decoder = EventLogDecoder(self._contract, self._bytes32_as_hex)
 
         self._decoders[str(anonymous)] = decoder
         return decoder
@@ -134,8 +152,10 @@ class FlatEventDecoder:
 
 
 class EventLogDecoder:
-    def __init__(self, contract):
+    def __init__(self, contract, bytes32_as_hex=False):
         self._contract = contract
+        self._bytes32_as_hex = bytes32_as_hex
+        self._codec = _lenient_codec(contract.w3.codec)
         # some explorers (e.g. OKLink) strip the "anonymous" field from event
         # entries, but web3's event decoder requires it
         event_abis = [
@@ -147,7 +167,7 @@ class EventLogDecoder:
     def _flat_decoder(self, selector, event_abi):
         if selector not in self._flat_decoders:
             self._flat_decoders[selector] = (
-                FlatEventDecoder(event_abi, self._contract.w3.codec)
+                FlatEventDecoder(event_abi, self._codec)
                 if FlatEventDecoder.supports(event_abi)
                 else None
             )
@@ -166,15 +186,16 @@ class EventLogDecoder:
         if flat_decoder and flat_decoder.matches(log_entry):
             event = flat_decoder.decode_log(log_entry)
         else:
-            event = dict(get_event_data(self._contract.w3.codec, func_abi, log_entry))
+            event = dict(get_event_data(self._codec, func_abi, log_entry))
         args = dict(event["args"])
-        event["args"] = _to_serializable(args)
+        event["args"] = _to_serializable(args, self._bytes32_as_hex)
         return event
 
 
 class AnonymousEventLogDecoder:
-    def __init__(self, contract):
+    def __init__(self, contract, bytes32_as_hex=False):
         self._contract = contract
+        self._bytes32_as_hex = bytes32_as_hex
         self._signed_abis = self.map_abi(self._contract.abi)
 
     def map_abi(self, abi):
@@ -242,7 +263,7 @@ class AnonymousEventLogDecoder:
         item = dict(log_entry)
         item["args"] = {
             "event_name": _to_serializable(self._signed_abis["events"]["anonymous"]["name"]),
-            "event_layout": _to_serializable(event_layout),
+            "event_layout": _to_serializable(event_layout, self._bytes32_as_hex),
             "executed_function": _to_serializable(
                 self._signed_abis["functions"][hex_topic]["name"]
             ),

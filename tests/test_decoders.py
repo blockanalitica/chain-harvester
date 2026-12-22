@@ -9,7 +9,7 @@ from web3.datastructures import AttributeDict
 from web3.exceptions import LogTopicError, MismatchedABI
 
 from chain_harvester import decoders
-from chain_harvester.decoders import EventLogDecoder, _to_serializable
+from chain_harvester.decoders import EventLogDecoder, EventRawLogDecoder, _to_serializable
 
 CONTRACT = "0x6B175474E89094C44Da98b954EedeAC495271d0F"
 OWNER = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
@@ -202,3 +202,35 @@ def test_one_decoder_handles_several_events(web3_calls):
     assert decoded[1] == {"id": 7, "n": 1, "to": OWNER}
     assert list(decoded[2]["ids"]) == [1, 2]
     assert web3_calls == ["Ids"]
+
+
+CREATED = event(("id", "bytes32", True), ("salt", "bytes32", False), name="Created")
+READABLE_ID = b"A" * 15 + b"\x00" + b"B" * 16
+
+
+def test_bytes32_as_hex_keeps_an_id_that_is_valid_utf_8():
+    log = log_for(CREATED, [("bytes32", READABLE_ID)], ["bytes32"], [b"ETH-A"])
+    contract = Web3().eth.contract(abi=[CREATED])
+
+    as_text = EventRawLogDecoder(contract).decode_log(log, mixed=False, anonymous=False)
+    as_hex = EventRawLogDecoder(contract, bytes32_as_hex=True).decode_log(
+        log, mixed=False, anonymous=False
+    )
+
+    assert as_text["args"] == {"id": "a" * 15 + "\x00" + "b" * 16, "salt": "eth-a"}
+    assert as_hex["args"] == {"id": READABLE_ID.hex(), "salt": b"ETH-A".ljust(32, b"\x00").hex()}
+
+
+def test_bytes32_as_hex_reaches_nested_values():
+    assert _to_serializable({"ids": [READABLE_ID]}, bytes32_as_hex=True) == {
+        "ids": [READABLE_ID.hex()]
+    }
+
+
+@pytest.mark.parametrize("extra", [(), (("ids", "uint256[]", False),)])
+def test_invalid_utf_8_in_a_string_is_replaced(extra):
+    """The second case goes through web3's `get_event_data`."""
+    abi = event(("name", "string", False), *extra, name="SetName")
+    log = log_for(abi, [], ["bytes", *(i[1] for i in extra)], [b"\xff ok", *([1] for _ in extra)])
+
+    assert decode(abi, log)["args"]["name"] == "\ufffd ok"
