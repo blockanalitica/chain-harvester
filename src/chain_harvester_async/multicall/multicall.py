@@ -2,7 +2,7 @@ import logging
 
 import aiohttp
 from eth_utils import toolz
-from web3.exceptions import Web3RPCError
+from web3.exceptions import ContractLogicError, Web3RPCError
 
 from chain_harvester.constants import (
     MULTICALL2_ADDRESSES,
@@ -113,6 +113,13 @@ class Multicall:
             log.debug("coroutine %s finished", cid)
             return outputs
         except Exception as e:
+            if len(calls) == 1 and not self.require_success and _is_out_of_gas(e):
+                # The contract itself burns all the gas (e.g. answers megabytes): its call
+                # failed, like a revert, and must not fail the others.
+                log.warning("Multicall call to %s ran out of gas", calls[0].target)
+                return [
+                    Call.decode_output(b"", calls[0].signature, calls[0].returns, success=False)
+                ]
             _raise_or_proceed(e, len(calls), retries=retries)
 
         # Failed, we need to rebatch the calls and try again.
@@ -175,6 +182,14 @@ class NotSoBrightBatcher:
         return self.split_calls(calls, self.step)
 
 
+def _is_out_of_gas(e):
+    # web3 raises `ContractLogicError` for an RPC error that carries a `data` field.
+    return (
+        isinstance(e, ValueError | Web3RPCError | ContractLogicError)
+        and "out of gas" in str(e).lower()
+    )
+
+
 def _raise_or_proceed(e, calls_count, retries):
     """Depending on the exception, either raises or ignores and allows `batcher`
     to rebatch."""
@@ -194,8 +209,8 @@ def _raise_or_proceed(e, calls_count, retries):
         log.warning(e)
     elif isinstance(e, TimeoutError):
         pass
-    elif isinstance(e, ValueError | Web3RPCError):
-        if "out of gas" not in str(e).lower():
+    elif isinstance(e, ValueError | Web3RPCError | ContractLogicError):
+        if not _is_out_of_gas(e):
             raise e
         log.warning(e)
     else:
