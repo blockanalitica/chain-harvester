@@ -2,7 +2,13 @@ import asyncio
 import json
 import logging
 
-from aiohttp import ClientConnectorError, ClientResponseError
+from aiohttp import (
+    ClientConnectionResetError,
+    ClientConnectorError,
+    ClientOSError,
+    ClientResponseError,
+    ServerDisconnectedError,
+)
 from web3 import AsyncHTTPProvider
 from web3._utils.http_session_manager import HTTPSessionManager
 from web3.providers.rpc.utils import (
@@ -17,6 +23,7 @@ log = logging.getLogger(__name__)
 # briefly down or rate limiting. Alchemy's 503 outages last up to about a minute.
 UNAVAILABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 UNAVAILABLE_RETRY_DELAYS = (1, 2, 4, 8, 16, 32)
+DISCONNECT_RETRY_DELAYS = (0.5, 1)
 
 
 class NodeUnavailableError(ClientResponseError):
@@ -32,6 +39,29 @@ def _is_json(body):
 
 
 class CustomHTTPSessionManager(HTTPSessionManager):
+    # Closing a session fails its calls in flight with ServerDisconnectedError. Resending one
+    # would make web3 open a new session that nobody closes.
+    closed = False
+
+    async def async_get_response_from_post_request(self, endpoint_uri, *args, **kwargs):
+        # A node can close a kept-alive connection just as we send on it, and aiohttp never
+        # resends a POST. Retried here and not in the provider, because web3's provider retry
+        # skips batches and methods outside its allowlist, such as debug_traceTransaction.
+        for delay in (*DISCONNECT_RETRY_DELAYS, None):
+            try:
+                return await super().async_get_response_from_post_request(
+                    endpoint_uri, *args, **kwargs
+                )
+            except ClientConnectorError:
+                raise
+            except (ServerDisconnectedError, ClientConnectionResetError, ClientOSError) as e:
+                if delay is None or self.closed:
+                    raise
+                log.info("RPC connection dropped (%s); retrying in %ss", type(e).__name__, delay)
+                await asyncio.sleep(delay)
+                if self.closed:
+                    raise
+
     async def async_make_post_request(self, endpoint_uri, data, **kwargs):
         # Web3's stock session manager calls `response.raise_for_status()`, which
         # discards the body — but some RPCs return JSON-RPC error payloads with a
@@ -100,3 +130,7 @@ class CustomAsyncHTTPProvider(AsyncHTTPProvider):
                     )
                     await asyncio.sleep(delay)
         return await super()._make_request(method, request_data)
+
+    async def disconnect(self):
+        self._request_session_manager.closed = True
+        await super().disconnect()
