@@ -363,7 +363,16 @@ class Chain:
         if len(code) == 45 and code.startswith(eip1167_prefix) and code.endswith(eip1167_suffix):
             return Web3.to_checksum_address(code[10:30])
 
-        # 6. OpenZeppelin ImmutableBeaconProxy. The beacon address is set as a
+        # 6. EIP-3448 MetaProxy. A clone whose 54-byte template is followed by metadata
+        # of any length, so only the start of the bytecode can be matched.
+        # Verified working for:
+        #   - non-upgradeable Euler vault ethereum 0x9634ff433f9cb4fa16451ca146dc7764dc89658c
+        eip3448_prefix = bytes.fromhex("363d3d373d3d3d3d60368038038091363936013d73")
+        eip3448_suffix = bytes.fromhex("5af43d3d93803e603457fd5bf3")
+        if code.startswith(eip3448_prefix) and code[41:54] == eip3448_suffix:
+            return Web3.to_checksum_address(code[21:41])
+
+        # 7. OpenZeppelin ImmutableBeaconProxy. The beacon address is set as a
         # Solidity `immutable` and inlined by the compiler, so there's no
         # storage slot to read. The contract calls `implementation()` (selector
         # 0x5c60da1b) on the embedded beacon. We detect the proxy by looking
@@ -388,7 +397,7 @@ class Chain:
                         if address:
                             return address
 
-        # 7. Generic `implementation()` fallback. Catches any proxy that
+        # 8. Generic `implementation()` fallback. Catches any proxy that
         # exposes a public `implementation()` function but doesn't fit the
         # storage-slot or bytecode patterns above (e.g. standard OZ
         # BeaconProxy, EIP-897 DelegateProxy, custom proxies). Mirrors the
