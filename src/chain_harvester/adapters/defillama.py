@@ -1,6 +1,7 @@
 import logging
 from decimal import Decimal
 
+from chain_harvester.constants import DEFILLAMA_BLOCK_CHAINS
 from chain_harvester.exceptions import ChainException
 from chain_harvester.http import retry_get_json
 from chain_harvester.utils import chunks
@@ -125,7 +126,8 @@ def get_token_prices(addresses, timestamp, network="ethereum"):
 
 
 def get_closest_block_before_timestamp(chain, timestamp):
-    block = retry_get_json(f"{LLAMA_COINS_API_URL}block/{chain.chain}/{timestamp}", timeout=5)
+    llama_chain = DEFILLAMA_BLOCK_CHAINS.get(chain.chain, chain.chain)
+    block = retry_get_json(f"{LLAMA_COINS_API_URL}block/{llama_chain}/{timestamp}", timeout=5)
     block_number = block["height"]
     block_timestamp = block["timestamp"]
 

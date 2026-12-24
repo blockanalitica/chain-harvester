@@ -148,6 +148,9 @@ CHAINS = {
 
 NO_STATE_OVERRIDE = [Network.Gnosis]
 
+# DefiLlama's block endpoint answers 400 for "plume" (checked 2026-12-24).
+DEFILLAMA_BLOCK_CHAINS = {"plume": "plume_mainnet"}
+
 
 RAY = Decimal("1e27")
 
