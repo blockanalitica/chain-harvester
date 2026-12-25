@@ -1,4 +1,5 @@
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -30,3 +31,31 @@ async def test_async_price_is_found_for_any_address_case(monkeypatch, network, a
     monkeypatch.setattr(defillama_async, "retry_get_json", AsyncMock(return_value=response))
 
     assert await defillama_async.get_price_for_timestamp(address, 1, network) == Decimal("1.01")
+
+
+BLOCK_LOOKUPS = [
+    pytest.param("plume", "https://coins.llama.fi/block/plume_mainnet/100", id="renamed"),
+    pytest.param("ethereum", "https://coins.llama.fi/block/ethereum/100", id="same-name"),
+]
+
+
+@pytest.mark.parametrize(("chain", "url"), BLOCK_LOOKUPS)
+def test_block_lookup_uses_the_chain_name_defillama_knows(monkeypatch, chain, url):
+    get_json = MagicMock(return_value={"height": 7, "timestamp": 100})
+    monkeypatch.setattr(defillama, "retry_get_json", get_json)
+
+    assert defillama.get_closest_block_before_timestamp(SimpleNamespace(chain=chain), 100) == 7
+    assert get_json.call_args.args == (url,)
+
+
+@pytest.mark.parametrize(("chain", "url"), BLOCK_LOOKUPS)
+async def test_async_block_lookup_uses_the_chain_name_defillama_knows(monkeypatch, chain, url):
+    get_json = AsyncMock(return_value={"height": 7, "timestamp": 100})
+    monkeypatch.setattr(defillama_async, "retry_get_json", get_json)
+
+    block = await defillama_async.get_closest_block_before_timestamp(
+        SimpleNamespace(chain=chain), 100
+    )
+
+    assert block == 7
+    assert get_json.call_args.args == (url,)
