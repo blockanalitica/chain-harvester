@@ -1,7 +1,8 @@
 from types import SimpleNamespace
 
+import pytest
 from eth_abi import decode, encode
-from web3.exceptions import Web3RPCError
+from web3.exceptions import ContractLogicError, Web3RPCError
 
 from chain_harvester_async.multicall.call import Call
 from chain_harvester_async.multicall.multicall import Multicall
@@ -62,3 +63,42 @@ async def test_split_try_batches_stay_on_the_requested_block():
     data, blocks = await _run(require_success=False)
     assert data == dict.fromkeys(range(1, 6), 7)
     assert set(blocks) == {L2_BLOCK}
+
+
+class GasBurnerNode(ArbitrumNode):
+    """Runs out of gas whenever a batch holds the call to `burner`."""
+
+    def __init__(self, burner, error):
+        super().__init__(max_calls=100)
+        self.burner = burner
+        self.error = error
+
+    async def call(self, tx, block_identifier, *_):
+        if bytes.fromhex(self.burner[2:]) in tx["data"]:
+            raise self.error
+        return await super().call(tx, block_identifier)
+
+
+async def _run_with_burner(require_success, error):
+    targets = [f"0x{i:040x}" for i in range(0xAA0001, 0xAA0006)]
+    return await Multicall(
+        [Call(target, "totalSupply()(uint256)", returns=[(target, None)]) for target in targets],
+        SimpleNamespace(eth=GasBurnerNode(targets[2], error)),
+        ARBITRUM,
+        block_identifier=L2_BLOCK,
+        require_success=require_success,
+    ), targets
+
+
+@pytest.mark.parametrize("error", [Web3RPCError("out of gas"), ContractLogicError("out of gas")])
+async def test_a_call_that_burns_all_gas_fails_alone(error):
+    data, targets = await _run_with_burner(False, error)
+    assert data == {**dict.fromkeys(targets, 7), targets[2]: None}
+
+
+@pytest.mark.parametrize(
+    ("require_success", "message"), [(True, "out of gas"), (False, "header not found")]
+)
+async def test_other_failures_still_raise(require_success, message):
+    with pytest.raises(Web3RPCError):
+        await _run_with_burner(require_success, Web3RPCError(message))
