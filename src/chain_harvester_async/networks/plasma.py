@@ -1,8 +1,8 @@
 from chain_harvester_async.chain import Chain
-from chain_harvester_async.mixins import RoutescanMixin
+from chain_harvester_async.mixins import EtherscanMixin
 
 
-class PlasmaMainnetChain(RoutescanMixin, Chain):
+class PlasmaMainnetChain(EtherscanMixin, Chain):
     latest_block_offset = 30
     explorer_block_lookup = False
 
