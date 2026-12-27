@@ -122,6 +122,59 @@ def test_flat_types_match_web3(web3_calls):
 
 
 @pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(b"ETH-A", "eth-a", id="name"),
+        pytest.param("čšž".encode(), "čšž", id="non-ASCII name"),
+        pytest.param(b"", "", id="empty"),
+        pytest.param(b"ETH\x00A", (b"ETH\x00A".ljust(32, b"\0")).hex(), id="inner NUL"),
+        pytest.param(bytes(31) + b"\x01", "00" * 31 + "01", id="small number"),
+        pytest.param(b"ETH\nA", (b"ETH\nA".ljust(32, b"\0")).hex(), id="control character"),
+        pytest.param(b"\xff" * 32, "ff" * 32, id="not UTF-8"),
+    ],
+)
+def test_bytes32_is_text_only_when_it_reads_as_a_name(value, expected):
+    abi = event(("ilk", "bytes32", False))
+    log = log_for(abi, data_types=["bytes32"], data=[value.ljust(32, b"\0")])
+
+    assert decode(abi, log)["args"] == {"ilk": expected}
+
+
+FORK_ABI = [
+    event(
+        ("sig", "bytes4", True),
+        ("arg1", "bytes32", True),
+        ("data", "bytes", False),
+        name="LogNote",
+        anonymous=True,
+    ),
+    {"type": "function", "name": "fork", "inputs": [{"name": "ilk", "type": "bytes32"}]},
+]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(b"ETH-A", "ETH-A", id="name"),
+        pytest.param(b"ETH\x00A", int.from_bytes(b"ETH\x00A".ljust(32, b"\0")), id="inner NUL"),
+        pytest.param(b"\xff" * 32, 2**256 - 1, id="not UTF-8"),
+    ],
+)
+def test_anonymous_bytes32_is_text_only_when_it_reads_as_a_name(value, expected):
+    selector = Web3.keccak(text="fork(bytes32)")[:4]
+    ilk = value.ljust(32, b"\0")
+    log = {
+        "topics": [HexBytes(selector.ljust(32, b"\0")), HexBytes(ilk)],
+        "data": HexBytes(encode(["bytes"], [selector + ilk])),
+    }
+
+    contract = Web3().eth.contract(abi=FORK_ABI)
+    decoded = decoders.AnonymousEventLogDecoder(contract).decode_log(log)
+
+    assert decoded["args"]["event_layout"]["ilk"] == expected
+
+
+@pytest.mark.parametrize(
     ("abi", "log"),
     [
         pytest.param(

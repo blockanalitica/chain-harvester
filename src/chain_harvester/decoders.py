@@ -12,6 +12,8 @@ from web3._utils.events import get_event_data
 FLAT_TYPE = re.compile(r"address|bool|string|bytes([1-9]\d*)?|u?int[1-9]\d*")
 # Topics hold the hash of these, not the value.
 HASHED_TOPIC_TYPES = ("string", "bytes")
+# Text that holds one of these is not a name, and Postgres refuses a NUL in text and jsonb.
+CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 class MissingABIEventDecoderError(KeyError):
@@ -28,7 +30,8 @@ def _to_serializable(val):
         hex_val = val.hex()
         try:
             if len(hex_val) == 64:
-                return bytes.fromhex(hex_val).decode("utf-8").rstrip("\x00").lower()
+                text = bytes.fromhex(hex_val).decode("utf-8").rstrip("\x00")
+                return hex_val if CONTROL_CHARACTER.search(text) else text.lower()
             else:
                 return hex_val.decode("utf-8").rstrip("\x00").lower()
         except Exception:
@@ -262,9 +265,10 @@ def bytes32_to_str(value):
         return int.from_bytes(value, "big")
     except TypeError:
         try:
-            return Web3.to_text(value).strip("\x00")
+            text = Web3.to_text(value).strip("\x00")
         except UnicodeDecodeError:
             return int(value, 16)
+        return int(value, 16) if CONTROL_CHARACTER.search(text) else text
 
 
 def address_to_str(value):
