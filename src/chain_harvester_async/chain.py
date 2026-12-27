@@ -1298,7 +1298,7 @@ class Chain:
         except NotImplementedError:
             raise
         except Exception as e:
-            log.warning(
+            log.info(
                 "Explorer lookup of %s block before %s failed (%s). Using defillama",
                 self.chain,
                 timestamp,

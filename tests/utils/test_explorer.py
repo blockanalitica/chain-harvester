@@ -32,3 +32,10 @@ def test_parse_block_number(data):
 def test_parse_block_number_rejects_failed_lookups(data):
     with pytest.raises(ChainException, match="Request to explorer failed"):
         parse_block_number("explorer", data)
+
+
+def test_parse_block_number_reports_the_message_when_the_result_is_null():
+    data = {"status": "0", "message": "chain not supported", "result": None}
+
+    with pytest.raises(ChainException, match="Request to explorer failed: chain not supported"):
+        parse_block_number("explorer", data)
