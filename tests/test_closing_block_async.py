@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, patch
 
@@ -6,12 +7,15 @@ import pytest
 from chain_harvester.exceptions import ChainException
 from chain_harvester_async.blocks import BlockStore
 from chain_harvester_async.networks import (
+    AvalancheMainnetChain,
     BaseMainnetChain,
     ElysiumMainnetChain,
     EthereumMainnetChain,
     FilecoinMainnetChain,
     GnosisMainnetChain,
     HyperliquidMainnetChain,
+    LineaMainnetChain,
+    OptimismMainnetChain,
     PlasmaMainnetChain,
     RobinhoodMainnetChain,
     TempoMainnetChain,
@@ -156,6 +160,20 @@ async def test_get_closest_block_before_timestamp_falls_back_to_defillama(chain,
     defillama.assert_awaited_once_with(f"https://coins.llama.fi/block/ethereum/{END_OF_DAY}")
 
 
+async def test_get_closest_block_before_timestamp_logs_the_fallback_at_info(chain, caplog):
+    response = {"status": "0", "message": "NOTOK", "result": "Invalid API Key"}
+    with (
+        caplog.at_level(logging.INFO, logger="chain_harvester_async.chain"),
+        explorer_returns(response),
+        defillama_returns(CLOSING_BLOCK),
+    ):
+        await chain.get_closest_block_before_timestamp(END_OF_DAY)
+
+    assert [(r.levelname, "Invalid API Key" in r.message) for r in caplog.records] == [
+        ("INFO", True)
+    ]
+
+
 async def test_get_closest_block_before_timestamp_uses_explorer(chain):
     response = {"status": "1", "message": "OK", "result": str(CLOSING_BLOCK)}
     with explorer_returns(response), defillama_returns(0) as defillama:
@@ -244,6 +262,9 @@ async def test_base_uses_defillama_not_blockscout():
         (FilecoinMainnetChain, "filecoin"),
         (GnosisMainnetChain, "gnosis"),
         (HyperliquidMainnetChain, "hyperliquid"),
+        (LineaMainnetChain, "linea"),
+        (OptimismMainnetChain, "optimism"),
+        (PlasmaMainnetChain, "plasma"),
         (TempoMainnetChain, "tempo"),
         (XLayerMainnetChain, "xlayer"),
     ],
@@ -251,7 +272,7 @@ async def test_base_uses_defillama_not_blockscout():
 async def test_get_closest_block_before_timestamp_uses_defillama(chain_class, name):
     chain = chain_class(rpc="http://localhost:8545")
     with (
-        explorer_returns({"status": "1", "message": "OK", "result": "1"}) as explorer,
+        patch.object(chain, "get_explorer_block_before_timestamp", AsyncMock()) as explorer,
         defillama_returns(CLOSING_BLOCK) as defillama,
     ):
         assert await chain.get_closest_block_before_timestamp(END_OF_DAY) == CLOSING_BLOCK
@@ -264,12 +285,12 @@ async def test_get_closest_block_before_timestamp_uses_defillama(chain_class, na
     ("chain_class", "mixin", "response"),
     [
         (
-            PlasmaMainnetChain,
+            AvalancheMainnetChain,
             "routescan",
             {"status": "0", "message": "NOTOK", "result": "Error! No closest block found"},
         ),
         (
-            PlasmaMainnetChain,
+            AvalancheMainnetChain,
             "routescan",
             {"status": "0", "message": "NOTOK", "result": None},
         ),

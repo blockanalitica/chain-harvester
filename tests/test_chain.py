@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import tempfile
 from unittest.mock import MagicMock, patch
@@ -14,6 +15,9 @@ from chain_harvester.networks.base.mainnet import BaseMainnetChain
 from chain_harvester.networks.ethereum.mainnet import EthereumMainnetChain
 from chain_harvester.networks.filecoin.mainnet import FilecoinMainnetChain
 from chain_harvester.networks.gnosis.mainnet import GnosisMainnetChain
+from chain_harvester.networks.linea.mainnet import LineaMainnetChain
+from chain_harvester.networks.optimism.mainnet import OptimismMainnetChain
+from chain_harvester.networks.plasma.mainnet import PlasmaMainnetChain
 from chain_harvester.networks.tempo.mainnet import TempoMainnetChain
 from chain_harvester.networks.tenderly.testnet import TenderlyTestNetChain
 from chain_harvester.networks.xlayer.mainnet import XLayerMainnetChain
@@ -137,6 +141,51 @@ def test_get_block_for_timestamp_uses_defillama(tmp_path, chain_class, name):
         assert chain.get_block_for_timestamp(1_796_774_399) == 49_690_896
 
     lookup.assert_called_once_with(f"https://coins.llama.fi/block/{name}/1796774399", timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("chain_class", "name", "kwargs"),
+    [
+        (LineaMainnetChain, "linea", {"etherscan_api_key": "1234"}),
+        (OptimismMainnetChain, "optimism", {"etherscan_api_key": "1234"}),
+        (PlasmaMainnetChain, "plasma", {}),
+    ],
+)
+def test_get_block_for_timestamp_skips_the_explorer(tmp_path, chain_class, name, kwargs):
+    chain = chain_class(rpc="http://localhost:8545", abis_path=tmp_path, **kwargs)
+    with (
+        patch("chain_harvester.mixins.retry_get_json") as explorer,
+        patch(
+            "chain_harvester.adapters.defillama.retry_get_json",
+            return_value={"height": 49_690_896, "timestamp": 1_796_774_395},
+        ) as lookup,
+    ):
+        assert chain.get_block_for_timestamp(1_796_774_399) == 49_690_896
+
+    explorer.assert_not_called()
+    lookup.assert_called_once_with(f"https://coins.llama.fi/block/{name}/1796774399", timeout=5)
+
+
+def test_get_block_for_timestamp_logs_the_fallback_at_info(tmp_path, caplog):
+    chain = EthereumMainnetChain(
+        rpc="http://localhost:8545", etherscan_api_key="1234", abis_path=tmp_path
+    )
+    with (
+        caplog.at_level(logging.INFO, logger="chain_harvester.chain"),
+        patch(
+            "chain_harvester.mixins.retry_get_json",
+            return_value={"status": "0", "message": "NOTOK", "result": "Invalid API Key"},
+        ),
+        patch(
+            "chain_harvester.adapters.defillama.retry_get_json",
+            return_value={"height": 21_000_000, "timestamp": 1_796_774_399},
+        ),
+    ):
+        chain.get_block_for_timestamp(1_796_774_399)
+
+    assert [(r.levelname, "Invalid API Key" in r.message) for r in caplog.records] == [
+        ("INFO", True)
+    ]
 
 
 def test_get_block_for_timestamp_fails_without_a_lookup(tmp_path):

@@ -7,6 +7,7 @@ def parse_block_number(source, data):
         result = result.get("blockNumber")
 
     if data.get("status") != "1" or not str(result).isdigit():
-        raise ChainException(f"Request to {source} failed: {data.get('result')}")
+        reason = data.get("result") or data.get("message")
+        raise ChainException(f"Request to {source} failed: {reason}")
 
     return int(result)
